@@ -1,0 +1,647 @@
+---
+title: "Cleaning"
+author: "Leah Lariscy"
+date: "2025-08-15"
+output: html_document
+---
+
+```{r}
+knitr::opts_chunk$set(message = F)
+```
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+```
+
+# Load data
+
+## Standards
+
+```{r, message=F}
+#starting quantities = copies per microliter of template
+standards <- read_csv(here(
+  "data/raw/wastewater/standards/250721_all_assays_duplex_std_curve.csv")) %>%
+  mutate(SQ = as.numeric(`Starting Quantity (SQ)`),
+         detected = if_else(is.na(Cq),0,1),
+         detected = as.integer(detected)) %>% 
+  select(Target, Cq, SQ, detected)
+
+pmmov_stds <- standards %>% 
+  filter(Target == "pmmov")
+
+nov_stds <- standards %>% 
+  filter(Target == "nov")
+
+cv_stds <- standards %>% 
+  filter(Target == "cv")
+
+ev_stds <- standards %>% 
+  filter(Target == "ev")
+
+inva_stds <- standards %>% 
+  filter(Target == "inva")
+
+hipo_stds <- standards %>% 
+  filter(Target == "hipo")
+```
+
+## Wastewater
+
+```{r, message=F}
+plate1 <- read_csv(here(
+  "data/raw/wastewater/250812_all_assays_duplex_wastewater1-32REDO.csv")) %>% 
+  select(!`Starting Quantity (SQ)`) %>% 
+  mutate(Plate = 1)
+
+plate2 <- read_csv(here(
+  "data/raw/wastewater/250812_all_assays_duplex_wastewater33-64REDO.csv")) %>%
+  select(!`Starting Quantity (SQ)`) %>% 
+  mutate(Plate = 2)
+
+plate3 <- read_csv(here(
+  "data/raw/wastewater/250728_all_assays_duplex_wastewater65-96.csv")) %>%
+  select(!`Starting Quantity (SQ)`) %>% 
+  mutate(Plate = 3)
+
+plate4 <- read_csv(here(
+  "data/raw/wastewater/250806_all_assays_duplex_wastewater97-128.csv")) %>%
+  select(!`Starting Quantity (SQ)`) %>% 
+  mutate(Plate = 4)
+
+plate5 <- read_csv(here(
+  "data/raw/wastewater/250810_all_assays_duplex_wastewater129-155.csv")) %>%
+  select(!`Starting Quantity (SQ)`) %>% 
+  mutate(Plate = 5) %>% 
+  filter(Sample <= 27) #filter out false positives
+
+plateIDs <- read_csv(here("data/raw/wastewater/plate_IDs.csv")) %>% 
+  drop_na()
+
+dates <- read_csv(here("data/raw/wastewater/sample_dates.csv"))
+```
+
+# Clean!
+
+## Calculate standard curves
+
+```{r}
+#PMMoV 
+pmmov_curve <- lm(Cq~log10(SQ),
+     data = pmmov_stds)
+
+pmmov_intercept <- coef(pmmov_curve)[1]
+pmmov_slope <- coef(pmmov_curve)[2]
+
+#NoV-GII 
+nov_curve <- lm(Cq~log10(SQ),
+     data = nov_stds)
+
+nov_intercept <- coef(nov_curve)[1]
+nov_slope <- coef(nov_curve)[2]
+
+#CV-A6
+cv_curve <- lm(Cq~log10(SQ),
+     data = cv_stds)
+
+cv_intercept <- coef(cv_curve)[1]
+cv_slope <- coef(cv_curve)[2]
+
+#EV-D68
+ev_curve <- lm(Cq~log10(SQ),
+     data = ev_stds)
+
+ev_intercept <- coef(ev_curve)[1]
+ev_slope <- coef(ev_curve)[2]
+
+#Salmonella (invA)
+inva_curve <- lm(Cq~log10(SQ),
+     data = inva_stds)
+
+inva_intercept <- coef(inva_curve)[1]
+inva_slope <- coef(inva_curve)[2]
+
+#Campylobacter (hipO)
+hipo_curve <- lm(Cq~log10(SQ),
+     data = hipo_stds)
+
+hipo_intercept <- coef(hipo_curve)[1]
+hipo_slope <- coef(hipo_curve)[2]
+```
+
+```{r}
+nov_stds_fig <- nov_stds %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("Norovirus") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 41) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 40)
+
+ev_stds_fig <- ev_stds %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("Enterovirus") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 45) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 45)
+
+cv_stds_fig <- cv_stds %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("Coxsackievirus") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 45) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 45)
+
+inva_stds_fig <- inva_stds %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("Salmonella") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 45) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 45)
+
+hipo_stds_fig <- hipo_stds %>% 
+  filter(SQ>=1.760e+00) %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("Campylobacter") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 45) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 45)
+
+pmmov_stds_fig <- pmmov_stds %>% 
+  ggplot(aes(log10(SQ),Cq)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggthemes::theme_clean() +
+  xlab("Log10 Starting Quantity") +
+  ylab("Cq value") +
+  ggtitle("PMMoV") +
+  scale_x_continuous(breaks = c(-1,0,1,2,3,4,5,6)) +
+  ggpmisc::stat_poly_eq(label.x = .9, label.y = 45) +
+  ggpmisc::stat_poly_eq(use_label("eq"), label.y = 45)
+```
+
+```{r}
+ggarrange(pmmov_stds_fig,
+          nov_stds_fig,
+          ev_stds_fig,
+          cv_stds_fig,
+          inva_stds_fig,
+          hipo_stds_fig,
+          nrow = 3,
+          ncol = 2)
+
+ggsave(here("figures/std_curves/std_curves_stacked.tiff"),
+       width= 7, height = 8)
+```
+
+## Combine WW plates
+
+```{r}
+ww_data <- rbind(plate1,
+                 plate2,
+                 plate3,
+                 plate4,
+                 plate5) %>% 
+  filter(Content == "Unkn")
+
+ww_data_clean <- left_join(ww_data, plateIDs) %>% 
+  select(Target, Cq, ID)
+
+#replace false detections with NAs
+ww_data_clean$Cq <- replace(ww_data_clean$Cq, ww_data_clean$Cq < 22, NA)
+```
+
+## Split WW targets
+
+```{r}
+ww_pmmov <- ww_data_clean %>% 
+  filter(Target == "pmmov")
+
+ww_nov <- ww_data_clean %>% 
+  filter(Target == "nov")
+
+ww_cv <- ww_data_clean %>% 
+  filter(Target == "cv")
+
+ww_ev <- ww_data_clean %>% 
+  filter(Target == "ev") #%>% 
+  #mutate(Cq = if_else(Cq < 36, NA, Cq))
+
+ww_inva <- ww_data_clean %>% 
+  filter(Target == "inva")
+
+ww_hipo <- ww_data_clean %>% 
+  filter(Target == "hipo")
+```
+
+## Calculate Cq LODs/LOQs
+
+## LOD
+
+```{r}
+probit_lod <- function(data) {
+#fit probit GLM
+fit <- glm(detected ~ Cq, 
+           data = data, family = binomial(link = "probit"))
+  
+# Summary
+summary(fit)
+
+# Estimate concentration giving p = 0.95 (LOD at 95% detection)
+target_p <- 0.95
+# For probit link: link(p) = qnorm(p)
+lod_link <- qnorm(target_p)
+# Inverse: concentration = (lod_link - intercept) / slope
+coefs <- coef(fit)
+beta0 <- coefs["(Intercept)"]
+beta1 <- coefs["SQ"]
+lod_est <- (lod_link - beta0) / beta1
+
+print(lod_est)
+}
+```
+
+```{r}
+pmmov_lod <- probit_lod(pmmov_stds)
+nov_lod <- probit_lod(nov_stds)
+cv_lod <- probit_lod(cv_stds)
+ev_lod <- probit_lod(ev_stds)
+hipo_lod <- probit_lod(hipo_stds)
+inva_lod <- probit_lod(inva_stds)
+```
+
+```{r}
+#convert to Cq values with standard curves
+pmmov_lod_cq <- pmmov_intercept + pmmov_slope*log10(pmmov_lod)
+
+nov_lod_cq <- nov_intercept + nov_slope*log10(nov_lod)
+
+cv_lod_cq <- cv_intercept + cv_slope*log10(cv_lod)
+
+ev_lod_cq <- ev_intercept + ev_slope*log10(ev_lod)
+
+hipo_lod_cq <- hipo_intercept + hipo_slope*log10(hipo_lod)
+
+inva_lod_cq <- inva_intercept + inva_slope*log10(inva_lod)
+```
+
+## LOQ
+
+```{r}
+cov_loq <- function(data,
+                    LOD) {
+  data %>% 
+  drop_na() %>% 
+  group_by(SQ) %>% 
+  summarize(n = n(),
+            mean_cq = mean(Cq),
+            sd_cq = sd(Cq),
+            cov = (sd_cq/mean_cq)*100) %>% 
+  filter(cov <= 35 & SQ >= LOD) %>% 
+    head(1)
+}
+```
+
+```{r}
+pmmov_loq <- cov_loq(pmmov_stds,
+        pmmov_lod)
+pmmov_loq <- pmmov_loq$SQ
+pmmov_loq <- ifelse(pmmov_loq < pmmov_lod, yes = pmmov_lod, no = pmmov_loq)
+#if the LOQ is lower than the LOD, then the LOQ needs to be reassigned as the LOD
+
+nov_loq <- cov_loq(nov_stds,
+        nov_lod)
+nov_loq <- nov_loq$SQ
+nov_loq <- ifelse(nov_loq < nov_lod, yes = nov_lod, no = nov_loq)
+
+cv_loq <- cov_loq(cv_stds,
+        cv_lod)
+cv_loq <- cv_loq$SQ
+cv_loq <- ifelse(cv_loq < cv_lod, yes = cv_lod, no = cv_loq)
+
+ev_loq <- cov_loq(ev_stds,
+        ev_lod)
+ev_loq <- ev_loq$SQ
+ev_loq <- ifelse(ev_loq < ev_lod, yes = ev_lod, no = ev_loq)
+
+hipo_loq <- cov_loq(hipo_stds,
+        hipo_lod) 
+hipo_loq <- hipo_loq$SQ
+hipo_loq <- ifelse(hipo_loq < hipo_lod, yes = hipo_lod, no = hipo_loq)
+
+inva_loq <- cov_loq(inva_stds,
+        inva_lod)
+inva_loq <- inva_loq$SQ
+inva_loq <- ifelse(inva_loq < inva_lod, yes = inva_lod, no = inva_loq)
+```
+
+```{r}
+#convert to Cq values with standard curves
+pmmov_loq_cq <- pmmov_intercept + pmmov_slope*log10(pmmov_loq)
+
+nov_loq_cq <- nov_intercept + nov_slope*log10(nov_loq)
+
+cv_loq_cq <- cv_intercept + cv_slope*log10(cv_loq)
+
+ev_loq_cq <- ev_intercept + ev_slope*log10(ev_loq)
+
+hipo_loq_cq <- hipo_intercept + hipo_slope*log10(hipo_loq)
+
+inva_loq_cq <- inva_intercept + inva_slope*log10(inva_loq)
+```
+
+## Calculate SQ LOQs (half)
+
+```{r}
+#copies per microliter of reaction
+#this will be used to substitute non-quants
+
+pmmov_half_loq <- as.numeric(pmmov_loq/2)
+
+nov_half_loq <- as.numeric(nov_loq/2)
+
+cv_half_loq <- as.numeric(cv_loq/2)
+
+ev_half_loq <- as.numeric(ev_loq/2)
+
+inva_half_loq <- as.numeric(inva_loq/2)
+
+hipo_half_loq <- as.numeric(hipo_loq/2)
+```
+
+## Calculate SQ LODs (half)
+
+```{r}
+#copies per microliter of reaction
+#this will be used to substitute non-detects
+
+pmmov_half_lod <- as.numeric(pmmov_lod/2)
+
+nov_half_lod <- as.numeric(nov_lod/2)
+
+cv_half_lod <- as.numeric(cv_lod/2)
+
+ev_half_lod <- as.numeric(ev_lod/2)
+
+inva_half_lod <- as.numeric(inva_lod/2)
+
+hipo_half_lod <- as.numeric(hipo_lod/2)
+```
+
+## Transform Cq NAs & calculate SQ
+
+```{r}
+#Use standard curve slope for each target to calculate copies per uL per rxn
+#Replace cp/uL for observations with Cqs > LoQ and < LoD with half cp/uL LoQ
+#Replace cp/uL for observations with Cqs > LoD with half cp/uL LoD
+
+#PMMoV ################################################################
+pmmov_cq <- ww_pmmov %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= pmmov_loq_cq | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= pmmov_lod_cq | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+pmmov_nondetect <- pmmov_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = pmmov_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+ww_pmmov_clean <- pmmov_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-pmmov_intercept)/pmmov_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) #%>% 
+  #select(ID,pmmov_copy_num_L=copy_num_L)
+
+#bind rows
+ww_pmmov_clean <- bind_rows(pmmov_nondetect,
+                          ww_pmmov_clean)
+#NoV ################################################################
+nov_cq <- ww_nov %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= 34 | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= 34 | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+nov_nondetect <- nov_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = nov_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform nonquant but detectable rxns
+nov_nonquant <- nov_cq %>% 
+  filter(cq_loq == "nonquant" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = nov_half_loq,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+nov_quant <- nov_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-nov_intercept)/nov_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000)
+
+#bind rows
+ww_nov_clean <- bind_rows(nov_nondetect,
+                          nov_nonquant,
+                          nov_quant)
+
+#CV ################################################################
+cv_cq <- ww_cv %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= cv_loq_cq | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= cv_lod_cq | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+cv_nondetect <- cv_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = cv_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform nonquant but detectable rxns
+cv_nonquant <- cv_cq %>% 
+  filter(cq_loq == "nonquant" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = cv_half_loq,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+cv_quant <- cv_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-cv_intercept)/cv_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000)
+
+#bind rows
+ww_cv_clean <- bind_rows(cv_nondetect,
+                          cv_nonquant,
+                          cv_quant)
+
+#EV ################################################################
+ev_cq <- ww_ev %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= ev_loq_cq | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= ev_lod_cq | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+ev_nondetect <- ev_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = ev_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform nonquant but detectable rxns
+ev_nonquant <- ev_cq %>% 
+  filter(cq_loq == "nonquant" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = ev_half_loq,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+ev_quant <- ev_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-ev_intercept)/ev_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000)
+
+#bind rows
+ww_ev_clean <- bind_rows(ev_nondetect,
+                          ev_nonquant,
+                          ev_quant)
+
+#invA ################################################################
+inva_cq <- ww_inva %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= inva_loq_cq | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= inva_lod_cq | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+inva_nondetect <- inva_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = inva_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform nonquant but detectable rxns
+inva_nonquant <- inva_cq %>% 
+  filter(cq_loq == "nonquant" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = inva_half_loq,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+inva_quant <- inva_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-inva_intercept)/inva_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000)
+
+#bind rows
+ww_inva_clean <- bind_rows(inva_nondetect,
+                          inva_nonquant,
+                          inva_quant)
+
+#hipO ################################################################
+hipo_cq <- ww_hipo %>% 
+  mutate(nondetect = ifelse(is.na(Cq), "nondetect", "detect"),
+         cq_loq = ifelse(Cq >= 37 | is.na(Cq), "nonquant", "quantifiable"),
+         cq_lod = ifelse(
+           Cq >= 37 | is.na(Cq), "nondetectable", "detectable"))
+
+#transform nondetectable rxns
+hipo_nondetect <- hipo_cq %>% 
+  filter(nondetect == "nondetect" | cq_lod == "nondetectable") %>% 
+  mutate(copy_num_uL_template = hipo_half_lod,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform nonquant but detectable rxns
+hipo_nonquant <- hipo_cq %>% 
+  filter(cq_loq == "nonquant" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = hipo_half_loq,
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000) 
+
+#transform quantifiable rxns
+hipo_quant <- hipo_cq %>% 
+  filter(cq_loq == "quantifiable" & cq_lod == "detectable") %>% 
+  mutate(copy_num_uL_template = 10^((Cq-hipo_intercept)/hipo_slope),
+         copy_num_L = copy_num_uL_template*100/80000*1000*1000)
+
+#bind rows
+ww_hipo_clean <- bind_rows(hipo_nondetect,
+                          hipo_nonquant,
+                          hipo_quant)
+```
+
+## Average PMMoV
+
+```{r}
+ww_pmmov_avg <- ww_pmmov_clean %>% 
+  group_by(ID) %>% 
+  summarize(pmmov_copy_num_L_avg = mean(copy_num_L))
+
+ww_pmmov_avg <- left_join(ww_pmmov_avg, dates)
+
+saveRDS(ww_pmmov_avg, here("data/processed/wastewater/pmmov_copy_L.rds"))
+```
+
+## Bind enteric targets & normalize
+
+```{r}
+ww_enterics_clean <- rbind(ww_nov_clean,
+                              ww_cv_clean,
+                              ww_ev_clean,
+                              ww_inva_clean,
+                              ww_hipo_clean)
+
+ww_enterics_norm <- left_join(
+  ww_enterics_clean,ww_pmmov_avg) %>% 
+  mutate(copies_per_pmmov = copy_num_L/pmmov_copy_num_L_avg) %>% 
+  mutate(copies_per_pmmov = if_else(cq_loq == "nonquant", 
+                                    copies_per_pmmov/2, 
+                                    copies_per_pmmov))
+
+ww_enterics_norm <- left_join(ww_enterics_norm, dates)
+
+saveRDS(ww_enterics_norm, 
+        here("data/processed/all_enterics_pmmov_norm.rds"))
+```
+
+## Bind enteric & PMMoV
+
+```{r}
+ww_all_targets_clean <- rbind(ww_pmmov_clean,
+                              ww_nov_clean,
+                              ww_cv_clean,
+                              ww_ev_clean,
+                              ww_inva_clean,
+                              ww_hipo_clean)
+
+ww_all_targets_clean <- left_join(ww_all_targets_clean, dates)
+
+saveRDS(ww_all_targets_clean,
+        here("data/processed/all_targets_quant.rds"))
+```

@@ -1,0 +1,1679 @@
+---
+title: "Norovirus models"
+author: "Leah Lariscy"
+date: "2026-03-10"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(here)
+library(tidyverse)
+library(tidymodels)
+library(lme4)
+library(lubridate)
+library(mgcv)
+library(lmtest)
+```
+
+# Load data
+
+```{r}
+#wastewater enteric data
+enterics <- readRDS(here(
+  "data/processed/all_enterics_pmmov_norm.rds")) %>% 
+  rename(day = collection_date) %>% 
+  mutate(year = year(day),
+         copies_per_1Mpmmov = (copies_per_pmmov)*1e6) %>% 
+  #filter(year != 2021) %>% 
+  select(!year)
+
+#weather data
+weather <- readRDS(here("data/processed/weather/all_stations_week_avg.rds"))
+```
+
+# Prep data
+
+```{r}
+#pull out norovirus only
+nov <- enterics %>% 
+  filter(Target == "nov") %>% 
+  select(day, copies_per_1Mpmmov) %>% 
+  group_by(day) %>% 
+  summarize(copies_per_1Mpmmov = mean(copies_per_1Mpmmov)) %>% 
+  mutate(week = tsibble::yearweek(day))
+
+#combine norovirus and weather
+nov_weather <- left_join(nov,weather) %>% 
+  #mutate(day = as.numeric(day)) %>% 
+  mutate(week_num = week(day)) %>% 
+  mutate(season = ifelse(week_num >= 11 & week_num < 25, 
+                         "spring", week_num)) %>% 
+  mutate(season = ifelse(week_num >= 25 & week_num < 38, 
+                         "summer", season)) %>% 
+  mutate(season = ifelse(week_num >= 38 & week_num < 51, 
+                         "fall", season)) %>% 
+  mutate(season = ifelse(week_num >= 51 | week_num < 11, 
+                         "winter", season)) %>% 
+  mutate(week_num2 = as.numeric(week),
+         season = factor(season, levels = c("summer","fall",
+                                               "winter","spring")),
+         month = factor(month(day)
+                        , levels = c(8,9,10,11,12,1,2,3,4,5,6,7)
+                        )) 
+
+saveRDS(nov_weather, 
+        here("data/processed/nov_weather.rds"))
+
+#split data to on and off season
+on_season <- nov_weather %>% 
+  filter(month == 10 | month == 11 | month == 12 | month == 1
+         | month == 2 | month == 3 | month == 4)
+
+off_season <- nov_weather %>% 
+  filter(month == 5 | month == 6 | month == 7 
+         | month == 8 | month == 9)
+```
+
+# Create model function
+
+```{r}
+fit_glm <- function(formula,
+                     outcome = NULL,
+                     data) {
+  
+  glm_model <- glm(formula, 
+                     data = data,
+                    family = guassian(link = "log"))
+  
+  summary <- summary(glm_model)
+  
+  preds <- data %>% mutate(.pred = predict(glm_model, newdata = data))
+  
+  metrics <- yardstick::metrics(preds, truth = !!sym(outcome), 
+                                estimate = .pred)
+  
+  list(
+    model = glm_model,
+    metrics = metrics,
+    preds = preds,
+    summary = summary) 
+}
+
+fit_gam <- function(formula,
+                     outcome = NULL,
+                     data) {
+  
+  gam_model <- gam(formula, 
+                     data = data)
+  
+  summary <- summary(gam_model)
+  
+  preds <- data %>% mutate(.pred = predict(gam_model, newdata = data))
+  
+  metrics <- yardstick::metrics(preds, truth = !!sym(outcome), 
+                                estimate = .pred)
+  
+  list(
+    model = gam_model,
+    metrics = metrics,
+    preds = preds,
+    summary = summary) 
+}
+```
+
+# Analyze
+
+## Autocorrelation & summary
+
+### Temperature
+
+```{r}
+set.seed(1)
+#temperature model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+### Relative humidity
+
+```{r}
+#relative humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+```
+
+### Absolute humidity
+
+```{r}
+#absolute humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+### Rainfall
+
+```{r}
+#rainfall model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+```
+
+### Soil moisture
+
+```{r}
+#soil moisture model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag6 + month + s(week_num2, k = 3),
+               family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+
+```
+
+### Month only
+
+```{r}
+gam_test1 <- gam(copies_per_1Mpmmov ~ month + s(week_num2, k = 3),
+                 #family = gaussian(link = "log"),
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+```
+
+### Combined
+
+```{r}
+gam_test1 <- gam(copies_per_1Mpmmov ~ month + s(week_num2, k = 3)
+                 + soil_moisture_lag2 + absolute_humidity_lag8 + rainfall_cm_lag4,
+                data = nov_weather)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+```
+
+### On season
+
+#### temp
+
+```{r}
+set.seed(1)
+#temperature models
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+#### rain
+
+```{r}
+#rainfall model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+```
+
+#### rel humid
+
+```{r}
+#relative humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+#### soil moist
+
+```{r}
+#soil moisture model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag6 + month + s(week_num2, k = 3),
+               family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+
+```
+
+#### abs humid
+
+```{r}
+#absolute humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+#### combo
+
+```{r}
+#on season
+gam_test_combo_on <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag8 + rainfall_cm_week_sum_lag4 + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = on_season)
+
+res_test_gam_combo_on <- residuals(gam_test_combo_on)
+
+dwtest(res_test_gam_combo_on ~ 1)
+
+summary(gam_test_combo_on)
+AIC(gam_test_combo_on)
+```
+
+### Off season
+
+#### temp
+
+```{r}
+set.seed(1)
+#temperature models
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                temp_c_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+#### rain
+
+```{r}
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rainfall_cm_week_sum_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+```
+
+#### rel humid
+
+```{r}
+#relative humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                rel_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+#### soil moist
+
+```{r}
+#soil moisture model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag6 + month + s(week_num2, k = 3),
+               family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                soil_moisture_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+
+
+```
+
+#### abs humid
+
+```{r}
+#absolute humidity model
+#lag 0
+gam_test0 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg + month + s(week_num2, k = 3),
+                family = inverse.gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam0 <- residuals(gam_test0)
+
+dwtest(res_test_gam0 ~ 1)
+
+summary(gam_test0)
+AIC(gam_test0)
+
+#lag 1
+gam_test1 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag1 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam1 <- residuals(gam_test1)
+
+dwtest(res_test_gam1 ~ 1)
+
+summary(gam_test1)
+AIC(gam_test1)
+
+#lag 2
+gam_test2 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag2 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam2 <- residuals(gam_test2)
+
+dwtest(res_test_gam2 ~ 1)
+
+summary(gam_test2)
+AIC(gam_test2)
+
+#lag 4
+gam_test4 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag4 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam4 <- residuals(gam_test4)
+
+dwtest(res_test_gam4 ~ 1)
+
+summary(gam_test4)
+AIC(gam_test4)
+
+#lag 6
+gam_test6 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag6 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam6 <- residuals(gam_test6)
+
+dwtest(res_test_gam6 ~ 1)
+
+summary(gam_test6)
+AIC(gam_test6)
+
+#lag 8
+gam_test8 <- gam(copies_per_1Mpmmov ~  
+                absolute_humidity_week_avg_lag8 + month + s(week_num2, k = 3),
+                family = gaussian(link = "log"),
+                data = off_season)
+
+res_test_gam8 <- residuals(gam_test8)
+
+dwtest(res_test_gam8 ~ 1)
+
+summary(gam_test8)
+AIC(gam_test8)
+```
+
+## Test other variables
+
+```{r}
+glm(copies_per_1Mpmmov ~ month, 
+    data = nov_weather_holidays) %>% 
+  summary()
+
+glm(copies_per_1Mpmmov ~ month + rainfall_lag1, 
+    data = nov_weather_holidays) %>% 
+  summary()
+
+glm(copies_per_1Mpmmov ~ month + temp_max_lag1, 
+    data = nov_weather_holidays) %>% 
+  summary()
+
+glm(copies_per_1Mpmmov ~ month + wind_10m, 
+    data = nov_weather_holidays) %>% 
+  summary()
+
+glm(copies_per_1Mpmmov ~ month + rainfall_total_lag1 + temp_max_lag1, 
+    data = nov_weather_holidays) %>% 
+  summary()
+```
+
+## Tidymodels..
+
+```{r}
+####################
+glm_model <- linear_reg() %>% 
+  set_engine("glm")
+
+glm_recipe <- recipe(copies_per_1Mpmmov ~ 
+               soil_moisture_lag1 + absolute_humidity_lag1  + month, 
+               data = nov_weather_holidays)
+
+glm_workflow <- workflow() %>% 
+  add_model(glm_model) %>% 
+  add_recipe(glm_recipe)
+
+glm_fit <- fit(glm_workflow, data = nov_weather_holidays)
+
+
+glm_summary <- extract_fit_engine(glm_fit) %>% 
+  tidy()
+```
+
+## Quick viz
+
+```{r}
+month_palette <- c("#9e0142",
+"#d53e4f",
+"#f46d43",
+"#fdae61",
+"#fee08b",
+"#F3F58E",
+"#CFF58E",
+"#8EF59C",
+"#66c2a5",
+"#3288bd",
+"#5e4fa2",
+"#432B66")
+nov_weather_holidays %>% 
+  ggplot(aes(rel_humidity_7dma, temp_lag1)) +
+  geom_point()
+
+nov_weather_holidays %>% 
+  ggplot(aes(rainfall_total_lag1, temp_max_lag1)) +
+  geom_point()
+
+nov_weather_holidays %>% 
+  ggplot(aes(month, soil_moisture_lag1)) +
+  geom_boxplot()
+
+nov_weather_holidays %>% 
+  ggplot(aes(month, temp_max_lag1)) +
+  geom_boxplot()
+
+nov_weather_holidays %>% 
+  ggplot(aes(absolute_humidity_lag1, temp_max_lag1)) +
+  geom_point()
+
+nov_weather %>% 
+  ggplot(aes(soil_moisture, rainfall_cm)) +
+  geom_point()
+
+nov_weather_holidays %>% 
+  ggplot(aes(dewpoint_lag1, temp_max_lag1)) +
+  geom_point()
+
+on_season %>% 
+  ggplot(aes(soil_moisture_week_avg_lag2, copies_per_1Mpmmov)) +
+  geom_point(size = 2, aes(color = month)) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  #facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+
+off_season %>% 
+  ggplot(aes(soil_moisture_week_avg_lag6, copies_per_1Mpmmov)) +
+  geom_point(size = 2, aes(color = month)) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  #facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+
+nov_weather %>% 
+  ggplot(aes(absolute_humidity_lag1, copies_per_1Mpmmov)) +
+  geom_point(size = 2) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+
+nov_weather %>% 
+  ggplot(aes(temp_c_lag1, copies_per_1Mpmmov)) +
+  geom_point(size = 2) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+
+nov_weather %>% 
+  ggplot(aes(rel_humidity_lag1, copies_per_1Mpmmov)) +
+  geom_point(size = 2) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+
+nov_weather %>% 
+  ggplot(aes(rainfall_cm_lag1, copies_per_1Mpmmov)) +
+  geom_point(size = 2) +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq() +
+  facet_wrap(~ season) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = paletteer_d("ggthemes::calc"))
+```
+
+## Run models and plot
+
+```{r}
+month_humidity <- fit_glm(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             month +
+                                             absolute_humidity_lag1 +
+                                             soil_moisture_lag1 
+                                           ),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays) 
+
+month_humidity$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  drop_na(temp_max_lag1) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+
+AIC(month_humidity$model)
+
+month_humidity_gam <- fit_gam(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             s(week_num2, k = 3) +
+                                               month +
+                                             absolute_humidity_lag1 +
+                                             soil_moisture_lag1
+                                           ),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays) 
+
+month_humidity_gam$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  drop_na(temp_max_lag1) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+
+AIC(month_humidity_gam$model)
+
+month_temp <- fit_glm(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             month +
+                                             temp_max_lag1 +
+                                             soil_moisture_lag1
+                                           ),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays) 
+
+month_temp$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  drop_na(temp_max_lag1) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+
+month_temp_gam <- fit_gam(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             s(week_num2, k = 3) +
+                                               month +
+                                             temp_max_lag1 +
+                                             soil_moisture_lag1
+                                           ),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays) 
+
+month_temp_gam$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  drop_na(temp_max_lag1) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+
+AIC(month_temp_gam$model)
+
+month <- fit_glm(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             month + temp_max_lag1 + soil_moisture_lag1),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays)
+
+month$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+
+temp <- fit_glm(formula = as.formula(copies_per_1Mpmmov ~ 
+                                             temp_max_lag1),
+        outcome = "copies_per_1Mpmmov",
+        data = nov_weather_holidays)
+
+temp$preds %>% 
+  mutate(day = as.Date(day)) %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), fill = 'darkblue') +
+  geom_area(aes(y = .pred), fill = 'darkgrey', alpha = .8) +
+  ggthemes::theme_clean()
+```

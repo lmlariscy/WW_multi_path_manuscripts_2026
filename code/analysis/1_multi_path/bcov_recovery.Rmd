@@ -1,0 +1,50 @@
+---
+title: "bcov_recovery"
+author: "Leah Lariscy"
+date: "2026-04-05"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(here)
+library(tidyverse)
+library(ggpubr)
+```
+
+# Load data
+
+```{r}
+recovery <- read_csv(here(
+  "data/raw/wastewater/260320_bcov_recovery(recovery).csv")) %>% 
+  mutate(year = factor(year))
+```
+
+# Visualize
+
+```{r}
+recovery %>% 
+  ggplot(aes(year, recovery_percent, color = year)) +
+  geom_boxplot() + 
+  stat_compare_means(label.y = 10,
+                     label.x = .8) +
+  ggthemes::theme_clean() +
+  scale_color_discrete(palette = "Dark2") +
+  theme(legend.position = "none") +
+  ylab("Recovery (%)") +
+  xlab("Study year")
+
+ggsave(here("figures/recovery/bcov_recovery_boxplot.tiff"),
+       width = 7, height = 4)
+
+recovery %>% 
+  select(year,recovery_percent) %>% 
+kruskal.test()
+```
+
+```{r}
+recovery %>% 
+  group_by(year) %>% 
+  summarize(average = mean(recovery_percent))
+```

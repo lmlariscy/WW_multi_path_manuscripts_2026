@@ -1,0 +1,1364 @@
+---
+title: "Exploratory Analysis"
+author: "Leah Lariscy"
+date: "2025-08-25"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+library(feasts)
+library(tsibble)
+```
+
+# Load data
+
+```{r}
+enterics_norm <- readRDS(here("data/processed/all_enterics_pmmov_norm.rds"))
+
+all_targets <- readRDS(here("data/processed/all_targets_quant.rds"))
+
+weather <- readRDS(here("data/processed/weather_all_variables.rds")) %>% 
+  mutate(season = case_when(
+    month(day) %in% 3:5  ~ "Spring",
+    month(day) %in% 6:8  ~ "Summer",
+    month(day) %in% 9:11 ~ "Fall",
+    TRUE                  ~ "Winter"
+  ),
+  season = factor(season, levels = c("Spring","Summer","Fall","Winter")),
+  year = factor(year(day)),
+  month = factor(month(day)),
+  week = yearweek(day))
+
+weather_7dma <- readRDS(
+  here("data/processed/weather_all_variables_7dma.rds"))
+
+weather_week_avg <- weather %>% 
+  group_by(week) %>% 
+  summarize_if(is.numeric, mean) %>% 
+  mutate() %>% 
+  ungroup()
+
+Noro_outbreaks <- read_rds(
+  here("data/processed/clinical/noro_outbreaks.rds"))
+
+Salmonella_cases <- read_rds(
+  here("data/processed/clinical/salmonella_cases.rds"))
+
+Campy_cases <- read_rds(
+  here("data/processed/clinical/campy_cases.rds"))
+
+wwtp_data <- read_csv(
+  here("data/raw/wastewater/WWTP_data_UPDATED.csv")) %>% 
+  filter(wrf == "MI") %>% 
+  select(collection_date=date, influent_flow_mg) %>% 
+  mutate(collection_date = as.character(collection_date),
+         influent_flow_mg = as.numeric(influent_flow_mg),
+         #change Jan 17 2024 to Jan 18 to match enteric data
+         collection_date = as.Date(if_else(collection_date == "2024-01-17",
+                                   "2024-01-18", collection_date)))
+
+students <- read_csv(here("data/raw/sociological/holidays.csv")) %>% 
+  select(collection_date=Date, in_session)
+```
+
+## Average technical reps
+
+```{r}
+enterics_norm_avg <- enterics_norm %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(copies_per_pmmov_avg = mean(copies_per_pmmov),
+            n = n(),
+            n_miss = sum(is.na(Cq)),
+            n_pos = as.double(n-n_miss),
+            pos_rate = round(n_pos/n, digits = 2)) %>% 
+  mutate(detect = if_else(pos_rate > 0, "yes", "no"),
+         copies_per_pmmov_7dma = 
+           slider::slide_mean(copies_per_pmmov_avg, before = 6)) %>% 
+  ungroup() %>% 
+  mutate(season = case_when(
+    month(collection_date) %in% 3:5  ~ "Spring",
+    month(collection_date) %in% 6:8  ~ "Summer",
+    month(collection_date) %in% 9:11 ~ "Fall",
+    TRUE                  ~ "Winter"
+  ),
+  season = factor(season, levels = c("Spring","Summer","Fall","Winter")),
+  year = factor(year(collection_date)),
+  month = factor(month(collection_date)))
+
+all_targets_avg <- all_targets %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(copies_L_avg = mean(copy_num_L),
+            n = n(),
+            n_miss = sum(is.na(Cq)),
+            n_pos = as.double(n-n_miss),
+            pos_rate = round(n_pos/n, digits = 2)) %>% 
+  mutate(detect = if_else(pos_rate > 0, "yes", "no")) %>% 
+  ungroup() %>% 
+  mutate(season = case_when(
+    month(collection_date) %in% 3:5  ~ "Spring",
+    month(collection_date) %in% 6:8  ~ "Summer",
+    month(collection_date) %in% 9:11 ~ "Fall",
+    TRUE                  ~ "Winter"
+  ),
+  season = factor(season, levels = c("Spring","Summer","Fall","Winter")),
+  year = factor(year(collection_date)),
+  month = factor(month(collection_date)))
+```
+
+## Combine ww & clinical
+
+```{r}
+Noro_outbreaks$year_month <- format(Noro_outbreaks$date, "%Y-%m")
+
+enterics_norm_avg$year_month <- 
+  format(enterics_norm_avg$collection_date, "%Y-%m")
+
+noro_norm_avg <- enterics_norm_avg %>% 
+  filter(Target == "nov")
+
+wastewater_clinical_noro <- left_join(noro_norm_avg, Noro_outbreaks,
+                                      by = "year_month") %>% 
+  mutate(outbreak = ifelse(is.na(date), "no", "yes"))
+```
+
+```{r}
+Salmonella_cases$year_month <- format(Salmonella_cases$date, "%Y-%m")
+
+Salmonella_cases <- Salmonella_cases %>% 
+  group_by(year_month) %>% 
+  count()
+
+inva_norm_avg <- enterics_norm_avg %>% 
+  filter(Target == "inva")
+
+wastewater_clinical_inva <- left_join(inva_norm_avg, Salmonella_cases,
+                                      by = "year_month")
+```
+
+```{r}
+Campy_cases$year_month <- format(Campy_cases$date, "%Y-%m")
+
+Campy_cases <- Campy_cases %>% 
+  group_by(year_month) %>% 
+  count()
+
+hipo_norm_avg <- enterics_norm_avg %>% 
+  filter(Target == "hipo")
+
+wastewater_clinical_hipo <- left_join(hipo_norm_avg, Campy_cases,
+                                      by = "year_month") %>% 
+  mutate(n.y = ifelse(is.na(n.y), 0, n.y))
+```
+
+# Visualize clinical
+
+```{r}
+#Norovirus
+# Create a data frame for rectangles based on shading condition
+shading_df_noro <- wastewater_clinical_noro %>%
+  filter(outbreak == "yes") %>%
+  mutate(ymin = -Inf, ymax = Inf) %>%  # Adjust ymin and ymax as needed
+  group_by(year_month) %>%
+  summarize(xmin = min(date), xmax = max(date+29), .groups = 'drop')
+
+
+    ggplot() +
+      geom_rect(data = shading_df_noro, 
+                aes(xmin = xmin, xmax = xmax, ymin = 0, ymax = .03),
+            fill = "blue", alpha = 0.3) +
+      geom_line(data = wastewater_clinical_noro,
+                aes(collection_date, copies_per_pmmov_avg)) +
+      geom_point(data = wastewater_clinical_noro,
+        aes(collection_date, copies_per_pmmov_avg,
+                 color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+      ggtitle("Norovirus") +
+      ylab("Copies Per Copy of PMMoV") +
+      #geom_point(data = wastewater_clinical_noro,
+        #aes(collection_date, copies_per_pmmov_avg, 
+                   #color = detect == "no"), 
+                   #size = 2) +
+    #scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      #labels=c("Yes","No")) +
+    scale_x_date(date_breaks = "6 months") +
+      ggthemes::theme_clean()
+    
+ggsave(here("figures/exploratory/wastewater/timeseries/
+            nov_norm_clinical.tiff"),
+       width = 8, height = 4)
+```
+
+```{r}
+#Salmonella
+wastewater_clinical_inva %>% 
+  ggplot(aes(x = collection_date)) +
+  geom_area(aes(y = n.y/200000), alpha = .3, fill = "blue") +
+  geom_line(aes(y = copies_per_pmmov_avg)) +
+  geom_point(aes(y = copies_per_pmmov_avg,
+                 color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+  ggtitle("Salmonella") +
+  ylab("Copies Per Copy of PMMoV") +
+    #geom_point(aes(y = copies_per_pmmov_avg, 
+                   #color = detect == "no"), 
+               #size = 2) +
+    #scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      #labels=c("Yes","No")) +
+    scale_x_date(date_breaks = "6 months") +
+  ggthemes::theme_clean()
+  
+ggsave(here("figures/exploratory/wastewater/timeseries/
+            inva_norm_clinical.tiff"),
+       width = 8, height = 4)
+```
+
+```{r}
+#Campy
+wastewater_clinical_hipo %>% 
+  ggplot(aes(x = collection_date)) +
+  geom_area(aes(y = n.y/60000), alpha = .3, fill = "blue") +
+  geom_line(aes(y = copies_per_pmmov_avg)) +
+  geom_point(aes(y = copies_per_pmmov_avg,
+                 color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+  ggtitle("Campylobacter") +
+  ylab("Copies Per Copy of PMMoV") +
+    scale_x_date(date_breaks = "6 months") +
+  ggthemes::theme_clean()
+
+ggsave(here("figures/exploratory/wastewater/timeseries/
+            hipo_norm_clinical.tiff"),
+       width = 8, height = 4)
+```
+
+# Visualize wastewater
+
+## Histogram - normalized avg
+
+```{r}
+enterics_norm_avg %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(copies_per_pmmov_avg)) +
+  geom_histogram(binwidth = .0001)
+
+enterics_norm_avg %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(log10(copies_per_pmmov_avg))) +
+  geom_histogram(binwidth = .2)
+
+enterics_norm_avg %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(copies_per_pmmov_avg)) +
+  geom_histogram(binwidth = .00001)
+
+enterics_norm_avg %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(log10(copies_per_pmmov_avg))) +
+  geom_histogram(binwidth = .1)
+```
+
+## Timeseries - normalized avg
+
+```{r}
+timeseries_norm_plot <- function(data, 
+                                 var, 
+                                 string, 
+                                 x, 
+                                 y,
+                                 detect,
+                                 title,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ var }}, string)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_line() +
+    geom_point(aes(color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+    scale_x_date(date_breaks = "6 months") +
+    xlab("Collection Date") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) +
+  ggthemes::theme_clean()
+ theme(axis.title.x.bottom = element_text(angle = 45))
+ 
+ file_name <- paste0(path, "/", string, "_", "norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "nov",
+                     x = collection_date,
+                     y = copies_per_pmmov_avg,
+                     detect = detect,
+                     title = "Norovirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "cv",
+                     x = collection_date,
+                     y = copies_per_pmmov_avg,
+                     detect = detect,
+                     title = "Coxsackievirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "ev",
+                     x = collection_date,
+                     y = copies_per_pmmov_avg,
+                     detect = detect,
+                     title = "Enterovirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "inva",
+                     x = collection_date,
+                     y = copies_per_pmmov_avg,
+                     detect = detect,
+                     title = "Salmonella",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "hipo",
+                     x = collection_date,
+                     y = copies_per_pmmov_avg,
+                     detect = detect,
+                     title = "Campylobacter",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+```
+
+## Timeseries - all targets avg
+
+```{r}
+timeseries_avg_plot <- function(data, 
+                                 var, 
+                                 string, 
+                                 x, 
+                                 y,
+                                 detect,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ var }}, string)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_line() +
+    geom_point(aes(color = detect == "no")) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+    xlab("Collection Date") +
+    ylab("Copies per Liter") +
+    ggtitle(paste(string)) +
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string, "_", "avg", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+timeseries_avg_plot(data = all_targets_avg,
+                     var = Target,
+                     string = "nov",
+                     x = collection_date,
+                     y = copies_L_avg,
+                     detect = detect,
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_avg_plot(data = all_targets_avg,
+                     var = Target,
+                     string = "cv",
+                     x = collection_date,
+                     y = copies_L_avg,
+                     detect = detect,
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_avg_plot(data = all_targets_avg,
+                     var = Target,
+                     string = "ev",
+                     x = collection_date,
+                     y = copies_L_avg,
+                     detect = detect,
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+
+timeseries_avg_plot(data = all_targets_avg,
+                     var = Target,
+                     string = "inva",
+                     x = collection_date,
+                     y = copies_L_avg,
+                     detect = detect,
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_avg_plot(data = all_targets_avg,
+                     var = Target,
+                     string = "hipo",
+                     x = collection_date,
+                     y = copies_L_avg,
+                     detect = detect,
+                     path = here("figures/exploratory/wastewater/timeseries"))
+```
+
+## Bar plot - detection frequency
+
+```{r}
+all_targets_avg %>% 
+  filter(Target != "pmmov") %>% 
+  ggplot(aes(x = Target, fill = detect)) +
+  geom_bar(position = "stack") +
+  scale_fill_manual(values = c("yes" = "#349E4A", "no" = "gray20")) +
+  ggthemes::theme_clean() +
+  labs(x = "Gene Target", y = "Count", fill = "Detection")
+  
+ggsave(here("figures/exploratory/wastewater/all_targets_detection.tiff"),
+       width = 8, height = 4.5)
+```
+
+## Box plot - all targets avg
+
+```{r}
+all_targets_log10 <- all_targets_avg %>% 
+  filter(detect=="yes") %>% 
+  mutate(log10_copies_L = log10(copies_L_avg))
+
+all_targets_log10 %>% 
+  ggplot(aes(Target, log10_copies_L, color = Target)) +
+  geom_boxplot() +
+  annotate("text",
+           x = 1:length(table(all_targets_log10$Target)),
+           y = 1,
+           label = table(all_targets_log10$Target)) +
+  ylab("Log Base 10 Copies per Liter") +
+  ggthemes::theme_clean()
+
+ggsave(here("figures/exploratory/wastewater/boxplots/all_targets_avg.tiff"),
+       width = 8, height = 5)
+```
+
+## Box plot - norm avg by season
+
+```{r}
+boxplot_season_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 #detect,
+                                 #string2,
+                                 x, 
+                                 y,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           year != 2021) %>% 
+           #str_detect({{ detect }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F, fill = "#349E4A") +
+    xlab("Season") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(string1)) +
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_", "season_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+boxplot_season_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "nov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_per_pmmov_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "cv",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_per_pmmov_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "ev",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_per_pmmov_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "inva",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_per_pmmov_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "hipo",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_per_pmmov_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+## Box plot - all targets avg by season
+
+```{r}
+boxplot_season_avg_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 #detect,
+                                 #string2,
+                                 x, 
+                                 y,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           year != 2021) %>% 
+           #str_detect({{ detect }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F, fill = "#349E4A") +
+    xlab("Season") +
+    ylab("Copies per Liter") +
+    ggtitle(paste(string1)) +
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_", "season_avg", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "nov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "cv",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "ev",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "inva",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "hipo",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "pmmov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = season,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+## Box plot - norm avg by month
+
+```{r}
+boxplot_month_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 #detect,
+                                 #string2,
+                                 x, 
+                                 y,
+                                 months,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           year != 2021) %>% 
+           #str_detect({{ detect }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = T, fill = "#349E4A") +
+    xlab("Month") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(string1)) +
+   scale_x_discrete(labels = months) +
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_", "month_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+months <- c("Jan","Feb","Mar","Apr","May","Jun",
+            "Jul","Aug", "Sep","Oct","Nov","Dec")
+
+boxplot_month_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "nov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_per_pmmov_avg,
+                         months = months,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "cv",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_per_pmmov_avg,
+                         months = months,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "ev",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_per_pmmov_avg,
+                         months = months,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "inva",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_per_pmmov_avg,
+                         months = months,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_norm_plot(data = enterics_norm_avg,
+                         target = Target,
+                         string1 = "hipo",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_per_pmmov_avg,
+                         months = months,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+## Box plot - all targets avg by month
+
+```{r}
+boxplot_month_avg_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 #detect,
+                                 #string2,
+                                 x, 
+                                 y,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           year != 2021) %>% 
+           #str_detect({{ detect }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F, fill = "#349E4A") +
+    xlab("Month") +
+    ylab("Copies per Liter") +
+    ggtitle(paste(string1)) +
+    scale_x_discrete(labels = months) +
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_", "month_avg", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+months <- c("Jan","Feb","Mar","Apr","May","Jun",
+            "Jul","Aug", "Sep","Oct","Nov","Dec")
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "nov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "cv",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "ev",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "inva",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "hipo",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_month_avg_plot(data = all_targets_avg,
+                         target = Target,
+                         string1 = "pmmov",
+                         #detect = detect,
+                         #string2 = "yes",
+                         x = month,
+                         y = copies_L_avg,
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+# Visualize weather
+
+## Timeseries
+
+```{r}
+weather_timeseries_plot <- function(data,
+                                    x,
+                                    y,
+                                    path = ".",
+                                    string) {
+plot <- data %>% 
+  ggplot(aes(x = {{x}}, y = {{y}})) +
+  geom_area(fill = "#59D1E3") +
+  geom_line() +
+  ggtitle(string) +
+  ggthemes::theme_clean()
+
+file_name <- paste0(path, "/", string, "_", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = rainfall_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rainfall_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = temp_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "temp_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = rel_humidity_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rel_humidity_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = soil_moisture_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "soil_moisture_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = solar_rad_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "solar_rad_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = uv_rad_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "uv_rad_7dma")
+
+weather_timeseries_plot(data = weather,
+                        x = day,
+                        y = pressure,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "pressure")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = dewpoint_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "dewpoint_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = wind_10m_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "wind_10m_7dma")
+
+weather_timeseries_plot(data = weather_7dma,
+                        x = day,
+                        y = soil_moisture_7dma,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "soil_moisture_7dma")
+```
+
+## Box plot - season
+
+```{r}
+weather_season_boxplot <- function(data,
+                                    x,
+                                    y,
+                                    path = ".",
+                                    string) {
+plot <- data %>% 
+  ggplot(aes(x = {{x}}, y = {{y}})) +
+  geom_boxplot(fill = "#59D1E3", outliers = F) +
+  ggtitle(string) +
+  ggthemes::theme_clean()
+
+file_name <- paste0(path, "/", string, "_season_", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = rainfall,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rainfall")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = temp,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "temp")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "soil_moisture")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = rel_humidity,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rel_humidity")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = solar_rad,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "solar_rad")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = uv_rad,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "uv_rad")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = pressure,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "pressure")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = dewpoint,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "dewpoint")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = wind_10m,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "wind_10m")
+
+weather_season_boxplot(data = weather,
+                        x = season,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "soil_moisture")
+```
+
+## Box plot - month
+
+```{r}
+weather_month_boxplot <- function(data,
+                                    x,
+                                    y,
+                                    path = ".",
+                                    string) {
+plot <- data %>% 
+  ggplot(aes(x = {{x}}, y = {{y}})) +
+  geom_boxplot(fill = "#59D1E3", outliers = T) +
+  ggtitle(string) +
+  scale_x_discrete(labels = months) +
+  ggthemes::theme_clean()
+
+file_name <- paste0(path, "/", string, "_month_", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+months <- c("Jan","Feb","Mar","Apr","May","Jun",
+            "Jul","Aug", "Sep","Oct","Nov","Dec") 
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = rainfall_total,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rainfall_total")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = temp,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "temp")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "soil_moisture")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = rel_humidity,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rel_humidity")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = solar_rad,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "solar_rad")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = uv_rad,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "uv_rad")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = pressure,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "pressure")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = dewpoint,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "dewpoint")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = wind_10m,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "wind_10m")
+
+weather_month_boxplot(data = weather,
+                        x = month,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "soil_moisture")
+```
+
+# Stats
+
+```{r}
+enterics_norm_extra <- enterics_norm %>% 
+  mutate(week = tsibble::yearweek(collection_date),
+         week_num = week(collection_date)) %>% 
+  mutate(season = ifelse(week_num >= 11 & week_num < 25, 
+                         "spring", week_num)) %>% 
+  mutate(season = ifelse(week_num >= 25 & week_num < 38, 
+                         "summer", season)) %>% 
+  mutate(season = ifelse(week_num >= 38 & week_num < 51, 
+                         "fall", season)) %>% 
+  mutate(season = ifelse(week_num >= 51 | week_num < 11, 
+                         "winter", season)) %>% 
+  mutate(week_num2 = as.numeric(week),
+  season = factor(season, levels = c("spring","summer","fall","winter")),
+  year = factor(year(collection_date)),
+  month = factor(month(collection_date))) %>% 
+  mutate(year_num = ifelse(week_num2 <= 2718,
+                       "1", week_num2)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2719 & week_num2 <= 2770,
+                       "2", year_num)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2771,
+                       "3", year_num)) %>% 
+  mutate(year_num = as.factor(year_num))
+
+all_targets_extra <- all_targets %>% 
+  mutate(week = tsibble::yearweek(collection_date),
+         week_num = week(collection_date)) %>% 
+  mutate(season = ifelse(week_num >= 11 & week_num < 25, 
+                         "spring", week_num)) %>% 
+  mutate(season = ifelse(week_num >= 25 & week_num < 38, 
+                         "summer", season)) %>% 
+  mutate(season = ifelse(week_num >= 38 & week_num < 51, 
+                         "fall", season)) %>% 
+  mutate(season = ifelse(week_num >= 51 | week_num < 11, 
+                         "winter", season)) %>% 
+  mutate(week_num2 = as.numeric(week),
+  season = factor(season, levels = c("spring","summer","fall","winter")),
+  year = factor(year(collection_date)),
+  month = factor(month(collection_date))) %>% 
+  mutate(year_num = ifelse(week_num2 <= 2718,
+                       "1", week_num2)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2719 & week_num2 <= 2770,
+                       "2", year_num)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2771,
+                       "3", year_num)) %>% 
+  mutate(year_num = as.factor(year_num))
+```
+
+```{r}
+flow_norm <- left_join(all_targets_extra,wwtp_data) %>% 
+  #convert millions of gallons to liters
+  mutate(influent_flow_L = influent_flow_mg*1000000*3.785,
+         daily_load = copy_num_L*influent_flow_L,
+         log10_daily_load = log10(daily_load))
+
+#determine range in copies per liter when <LOQ is filtered out and calucalte median
+copies_L_over_LOQ <- all_targets_extra %>% 
+  group_by(collection_date,Target) %>% 
+  filter(cq_loq == "quantifiable") %>% 
+  summarize(copy_num_L = mean(copy_num_L)) %>% 
+  ungroup() %>% 
+  filter( Target == "nov") %>% 
+  mutate(mean_copies = mean(copy_num_L))
+
+daily_copies_over_LOQ <- flow_norm %>% 
+  group_by(collection_date,Target) %>% 
+  #filter(cq_loq == "quantifiable") %>% 
+  summarize(daily_load = mean(daily_load)) %>% 
+  ungroup() %>% 
+  filter( Target == "inva") %>% 
+  mutate(mean_load = mean(daily_load))
+
+copies_pmmov_over_LOQ <- enterics_norm_extra %>% 
+  group_by(collection_date,Target) %>% 
+  filter(cq_loq == "quantifiable") %>% 
+  summarize(copies_per_pmmov = mean(copies_per_pmmov)) %>% 
+  ungroup() %>% 
+  filter(Target == "inva") %>% 
+  mutate(copies_per_pmmov = copies_per_pmmov*1e6,
+    mean_copies = mean(copies_per_pmmov))
+```
+
+```{r}
+session_data_flow <- left_join(flow_norm, students)
+session_data_pmmov <- left_join(enterics_norm_extra, students)
+
+#determine means per year
+flow_norm %>% 
+  #group_by(collection_date,Target) %>% 
+  #summarize(daily_load = mean(daily_load)) %>% 
+  #ungroup() %>% 
+  filter(Target == "pmmov") %>% 
+  group_by() %>% 
+  summarize(mean_load = mean(daily_load))
+
+enterics_norm_extra %>% 
+  #group_by(collection_date,Target) %>% 
+  #summarize(daily_load = mean(daily_load)) %>% 
+  #ungroup() %>% 
+  filter(Target == "ev") %>% 
+  group_by(season) %>% 
+  mutate(copies_per_pmmov = copies_per_pmmov*1e6) %>% 
+  summarize(mean_copies = mean(copies_per_pmmov))
+
+#determine means per session
+session_data_flow %>% 
+  #group_by(collection_date,Target) %>% 
+  #summarize(daily_load = mean(daily_load)) %>% 
+  #ungroup() %>% 
+  filter(Target == "nov") %>% 
+  group_by(in_session) %>% 
+  summarize(mean_load = mean(daily_load))
+
+session_data_pmmov %>% 
+  #group_by(collection_date,Target) %>% 
+  #summarize(daily_load = mean(daily_load)) %>% 
+  #ungroup() %>% 
+  filter(Target == "nov") %>% 
+  group_by(in_session) %>% 
+  mutate(copies_per_pmmov = copies_per_pmmov*1e6) %>% 
+  summarize(mean_copies = mean(copies_per_pmmov))
+```
+
+# Scratch
+
+```{r}
+#seasonality plots
+all_targets_avg %>% 
+  select(collection_date,Target,copies_L_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_L_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  gg_season(pmmov) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  select(collection_date,Target,copies_L_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_L_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  gg_season(nov) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  select(collection_date,Target,copies_L_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_L_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  gg_season(inva) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  select(collection_date,Target,copies_L_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_L_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  gg_season(ev) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  select(collection_date,Target,copies_L_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_L_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  gg_season(hipo) +
+  ggthemes::theme_clean()
+```
+
+```{r}
+#seasonality plots
+enterics_norm_avg %>% 
+  select(collection_date,Target,copies_per_pmmov_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_per_pmmov_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  ggtime::gg_season(nov) +
+  ggthemes::theme_clean()
+
+ggsave(here("figures/exploratory/seasonality_nov.tiff"))
+
+enterics_norm_avg %>% 
+  select(collection_date,Target,copies_per_pmmov_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_per_pmmov_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  ggtime::gg_season(inva) +
+  ggthemes::theme_clean()
+
+enterics_norm_avg %>% 
+  select(collection_date,Target,copies_per_pmmov_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_per_pmmov_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  ggtime::gg_season(ev) +
+  ggthemes::theme_clean()
+
+enterics_norm_avg %>% 
+  select(collection_date,Target,copies_per_pmmov_avg) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_per_pmmov_avg) %>% 
+  mutate(week = yearweek(collection_date)) %>%
+  as_tsibble(index = week) %>% 
+  fill_gaps() %>% 
+  ggtime::gg_season(hipo) +
+  ggthemes::theme_clean()
+```
+
+```{r}
+#timeseries of all targets (non-normalized)
+all_targets_avg %>% 
+  filter(Target == "pmmov") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  filter(Target == "cv") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  filter(Target == "ev") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  filter(Target == "hipo") %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, nrow = 6) +
+  ggthemes::theme_clean()
+
+all_targets_avg %>% 
+  ggplot(aes(collection_date,log10(copies_L_avg))) +
+  geom_line() +
+  geom_point(aes(color = n_pos)) +
+  scale_color_continuous(type="viridis") +
+  facet_wrap(~Target, ncol = 3, nrow=3) +
+  ggthemes::theme_calc()
+
+ggsave(here("figures/exploratory/all_target_timeseries.tiff"),
+       width = 9, height = 6)
+```

@@ -1,0 +1,800 @@
+---
+title: "Weather viz"
+author: "Leah Lariscy"
+date: "2026-03-23"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(here)
+library(tidyverse)
+library(ggpubr)
+library(corrplot)
+library(tsibble)
+library(reshape2)
+library(correlation)
+library(cowplot)
+```
+
+# Load data
+
+```{r}
+weather <- readRDS(
+  here("data/processed/weather/all_stations_day_avg.rds")) %>% 
+  filter(day >= "2021-11-01" & day <= "2024-02-01") %>% #contains weather for all days in the study period
+  mutate(month = as.factor(month(day)),
+         yearweek = yearweek(day)) 
+
+weather_week_avg <- weather %>% 
+  group_by(yearweek) %>% 
+  summarise_if(is.numeric, mean)
+
+nov_weather <- readRDS(here("data/processed/nov_weather.rds"))  %>% #contains weather for each collection day (once per week)
+  filter(day >= "2021-11-01") %>% 
+  mutate(on_off_season = ifelse(month == 10 | month == 11 | month == 12 
+                                | month == 1 | month == 2 
+                                | month == 3 | month == 4,
+                                "On-season","Off-season"),
+         on_off_season = factor(on_off_season, levels = c("On-season",
+                                                          "Off-season")),
+         month = factor(month, levels = c(1,2,3,4,5,6,7,8,9,10,11,12)))
+```
+
+# Visualize
+
+## Write functions
+
+```{r}
+#for timeseries plots
+weather_timeseries_plot <- function(data,
+                                    x,
+                                    y,
+                                    path = ".",
+                                    string) {
+plot <- data %>% 
+  ggplot(aes(x = {{x}}, y = {{y}})) +
+  geom_area(fill = "#59D1E3") +
+  geom_line() +
+  ggtitle(string) +
+  ggthemes::theme_clean()
+
+file_name <- paste0(path, "/", string, "_", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+
+#for boxplots by month
+weather_month_boxplot <- function(data,
+                                    x,
+                                    y,
+                                    path = ".",
+                                    string) {
+plot <- data %>% 
+  ggplot(aes(x = {{x}}, y = {{y}})) +
+  geom_boxplot(fill = "#59D1E3", outliers = T) +
+  ggtitle(string) +
+  scale_x_discrete(labels = months) +
+  stat_compare_means() +
+  ggthemes::theme_clean()
+
+file_name <- paste0(path, "/", string, "_month_", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+## Plot
+
+### Timeseries
+
+```{r}
+#temperature
+weather_timeseries_plot(data = weather_week_avg,
+                        x = yearweek,
+                        y = temp_c,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "temp_avg")
+
+weather_timeseries_plot(data = nov_weather,
+                        x = day,
+                        y = temp_c,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "temp_avg")
+
+#relative humidity
+weather_timeseries_plot(data = weather_week_avg,
+                        x = yearweek,
+                        y = rel_humidity,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rel_humidity")
+
+weather_timeseries_plot(data = nov_weather,
+                        x = day,
+                        y = rel_humidity,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rel_humidity")
+
+#absolute humidity
+weather_timeseries_plot(data = weather_week_avg,
+                        x = yearweek,
+                        y = absolute_humidity,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "abs_humidity")
+
+weather_timeseries_plot(data = nov_weather,
+                        x = day,
+                        y = absolute_humidity,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "abs_humidity")
+
+#rainfall
+weather_timeseries_plot(data = weather_week_avg,
+                        x = yearweek,
+                        y = rainfall_cm,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rainfall_avg")
+
+weather_timeseries_plot(data = nov_weather,
+                        x = day,
+                        y = rainfall_cm,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "rainfall_avg")
+
+#soil moisture
+weather_timeseries_plot(data = weather_week_avg,
+                        x = yearweek,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "soil_moisture")
+
+weather_timeseries_plot(data = nov_weather,
+                        x = day,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/timeseries"),
+                        string = "soil_moisture")
+```
+
+### Boxplot - month
+
+```{r}
+months <- c("Jan","Feb","Mar","Apr","May","Jun",
+            "Jul","Aug", "Sep","Oct","Nov","Dec") 
+
+nov_weather_box <- nov_weather %>% 
+  filter(day >= "2022-01-01")
+
+weather_month_boxplot(data = nov_weather_box,
+                        x = month,
+                        y = copies_per_1Mpmmov,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "noro")
+
+nov_avg <- nov_weather_box %>% 
+  mutate(log_copies = log10(copies_per_1Mpmmov)) %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(log_copies), 
+            median = median(log_copies)) %>% 
+  arrange(desc(median))
+
+nov_avg 
+
+#temperature
+weather_month_boxplot(data = nov_weather,
+                        x = month,
+                        y = temp_c,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "temp_avg")
+
+temp_avg <- nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(temp_c), 
+            median = median(temp_c)) %>% 
+  arrange(desc(median))
+
+temp_avg
+
+#relative humidity
+weather_month_boxplot(data = nov_weather,
+                        x = month,
+                        y = rel_humidity,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rel_humidity")
+
+rel_humid_avg <- nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(rel_humidity), 
+            median = median(rel_humidity)) %>% 
+  arrange(desc(median))
+
+rel_humid_avg
+
+#absolute humidity
+weather_month_boxplot(data = nov_weather,
+                        x = month,
+                        y = absolute_humidity,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "abs_humidity")
+
+abs_humid_avg <- nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(absolute_humidity), 
+            median = median(absolute_humidity)) %>% 
+  arrange(desc(median))
+
+abs_humid_avg
+
+#rainfall
+weather_month_boxplot(data = nov_weather,
+                        x = month,
+                        y = rainfall_cm,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "rainfall_avg")
+
+rainfall_avg <- nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(rainfall_cm), 
+            median = median(rainfall_cm)) %>% 
+  arrange(desc(median))
+
+rainfall_avg
+
+#soil moisture
+weather_month_boxplot(data = nov_weather,
+                        x = month,
+                        y = soil_moisture,
+                        path = 
+                          here("figures/exploratory/weather/boxplots"),
+                        string = "soil_moisture")
+
+soil_moist_avg <- nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = mean(soil_moisture), 
+            median = median(soil_moisture)) %>% 
+  arrange(desc(median))
+
+soil_moist_avg
+```
+
+```{r}
+#more boxplots
+nov_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = copies_per_1Mpmmov)) +
+  geom_boxplot(outliers = T) +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = 30500) +
+  ggthemes::theme_clean() +
+  ylab("Norovirus copies") +
+  theme(axis.title.x = element_blank())
+
+temp_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = temp_c_week_avg)) +
+  geom_boxplot(outliers = T, color = "#44C96A") +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = 32) +
+  ggthemes::theme_clean() +
+  ylab("Temperature") +
+  theme(axis.title.x = element_blank())
+
+relhumid_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = rel_humidity_week_avg)) +
+  geom_boxplot(outliers = T, color = "#5e4fa2") +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = 100) +
+  ggthemes::theme_clean() +
+  ylab("Relative humidity") +
+  theme(axis.title.x = element_blank())
+
+abshumid_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = absolute_humidity_week_avg)) +
+  geom_boxplot(outliers = T, color = "#C93218") +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = .0035) +
+  ggthemes::theme_clean() +
+  ylab("Absolute humidity") +
+  theme(axis.title.x = element_blank())
+
+rain_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = rainfall_cm_week_sum)) +
+  geom_boxplot(outliers = T, color = "#1A8AA1") +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = 10) +
+  ggthemes::theme_clean() +
+  ylab("Rainfall") +
+  theme(axis.title.x = element_blank())
+
+soilmoist_box <- nov_weather_box %>% 
+  ggplot(aes(x = month, y = soil_moisture_week_avg)) +
+  geom_boxplot(outliers = T, color = "#E07426") +
+  scale_x_discrete(labels = months) +
+  stat_compare_means(label.x = 2, label.y = 150) +
+  ggthemes::theme_clean() +
+  ylab("Soil moisture") +
+  theme(axis.title.x = element_blank())
+
+ggarrange(nov_box,
+          temp_box,
+          relhumid_box,
+          abshumid_box,
+          rain_box,
+          soilmoist_box,
+          nrow = 3,
+          ncol = 2,
+          labels = "auto")
+
+ggsave(here("figures/noro/boxplots_stacked.tiff"),
+       width = 8, height = 9)
+```
+
+### Norovirus compare
+
+```{r}
+nov_weather %>% 
+  group_by(month) %>% 
+  summarize(mean = median(copies_per_1Mpmmov)) %>% 
+  arrange(desc(mean))
+```
+
+```{r}
+#temp lag 6 (best for on season)
+nov_templag6 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = temp_c_week_avg_lag6*10^2.9), color = "black",
+            size = 1.2) +
+  ggtitle("Temperature (6-week lag)") +
+  ggthemes::theme_clean() +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.9, name="Temperature (°C)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#temp lag 8 (best for off season)
+nov_templag8 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_line(aes(y = copies_per_1Mpmmov), color = "grey40") +
+  geom_point(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_line(aes(y = temp_c_week_avg_lag8*10^2.9)) +
+  geom_point(aes(y = temp_c_week_avg_lag8*10^2.9), color = "black",
+            size = 1.2) +
+  ggtitle("Temperature (8-week lag)") +
+  ggthemes::theme_clean() +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.9, name="Temperature (°C)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#rainfall lag 1 (best for on season)
+nov_rainlag1 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = rainfall_cm_week_sum_lag1*10^3.5), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Rainfall (1-week lag)") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^3.5, name="Rainfall (cm)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#rainfall lag 4 (best for off season)
+nov_rainlag4 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_line(aes(y = copies_per_1Mpmmov), color = "darkorange") +
+  geom_point(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_line(aes(y = rainfall_cm_week_sum_lag4*10^3.5)) +
+  geom_point(aes(y = rainfall_cm_week_sum_lag1*10^3.5), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Rainfall (4-week lag)") +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^3.5, name="Rainfall (cm)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#rel humidity lag 8 (best for on season)
+nov_relhumidlag8 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+ # facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = rel_humidity_week_avg_lag8*10^2.45), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Relative humidity (8-week lag)") +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.45, name="Relative humidity (%)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#rel humidity lag 4 (best for off season)
+nov_relhumidlag4 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = rel_humidity_week_avg_lag4*10^2.45), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Relative humidity (4-week lag)") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.45, name="Relative humidity (%)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+
+#soil moisture lag 2 (best for on season)
+nov_soilmoistlag2 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = soil_moisture_week_avg_lag2*10^2.2), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Soil moisture (2-week lag)") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.2, name="Soil moisture (cb)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#soil moisture lag 6 (best for off season)
+nov_soilmoistlag6 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = soil_moisture_week_avg_lag6*10^2.2), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Soil moisture (6-week lag)") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.2, name="Soil moisture (cb)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+nov_soilmoistlag8 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = soil_moisture_week_avg_lag8*10^2.2), color = "black",
+            size = 1.2) +
+  ggthemes::theme_clean() +
+  ggtitle("Soil moisture (8-week lag)") +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^2.2, name="Soil moisture (cb)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#temp lag 6 (best for on season)
+nov_abshumidlag6 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = absolute_humidity_week_avg_lag6*10^6.9), 
+             color = "black",
+            size = 1.2) +
+  ggtitle("Absolute humidity (6-week lag)") +
+  ggthemes::theme_clean() +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^6.9, 
+                        name="Absolute humidity (kg H2O/kg air)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+
+#temp lag 8 (best for off season)
+nov_abshumidlag8 <- nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_bar(aes(y = copies_per_1Mpmmov, fill = on_off_season,
+               color = on_off_season),
+           stat = "identity") +
+  #facet_wrap(~on_off_season, nrow = 2) +
+  geom_point(aes(y = absolute_humidity_week_avg_lag8*10^6.9), 
+             color = "black",
+            size = 1.2) +
+  ggtitle("Absolute humidity (8-week lag)") +
+  ggthemes::theme_clean() +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        axis.title.x = element_blank()) +
+  scale_y_continuous(
+    # Features of the first axis
+    name = "Copies per million PMMoV",
+    # Add a second axis and specify its features
+    sec.axis = sec_axis(~./10^6.9, 
+                        name="Absolute humidity (kg H2O/kg air)")) +
+  scale_color_discrete(palette = "Dark2") +
+  scale_fill_discrete(palette = "Dark2")
+```
+
+```{r}
+plot_grid(#nov_templag6,
+                   nov_templag8
+          #nrow = 2,
+          #rel_heights = c(1, 1.2)
+          )
+
+ggsave(here("figures/noro/on_off_season_temp.tiff"),
+       width = 8, height = 3.5)
+
+plot_grid(nov_rainlag1,
+          nov_rainlag4,
+          nrow = 2,
+          rel_heights = c(1, 1.2))
+
+ggsave(here("figures/noro/on_off_season_rain.tiff"),
+       width = 8, height = 6)
+
+plot_grid(nov_relhumidlag4,
+          nov_relhumidlag8,
+          nrow = 2,
+          rel_heights = c(1, 1.2))
+
+ggsave(here("figures/noro/on_off_season_relhumid.tiff"),
+       width = 8, height = 6)
+
+plot_grid(nov_soilmoistlag2,
+          nov_soilmoistlag6,
+          nov_soilmoistlag8,
+          nrow = 3,
+          rel_heights = c(1, 1, 1.3))
+
+ggsave(here("figures/noro/on_off_season_soilmoist.tiff"),
+       width = 8, height = 7)
+
+plot_grid(#nov_abshumidlag6,
+          nov_abshumidlag8
+          #nrow = 2,
+          #rel_heights = c(1, 1.2)
+          )
+
+ggsave(here("figures/noro/on_off_season_abshumid.tiff"),
+       width = 8, height = 3.5)
+```
+
+```{r}
+#create separate figures
+#wastewater
+nov_fig <- nov_weather %>% 
+  ggplot(aes(day, copies_per_1Mpmmov)) +
+  geom_line(linewidth = 1.2) +
+  ggthemes::theme_clean() +
+  ylab("Norovirus copies") +
+  theme(axis.title.x.bottom = element_blank()) 
+  
+
+#temperature
+temp_fig <- nov_weather %>% 
+  ggplot(aes(day, temp_c_week_avg)) +
+  geom_line(linewidth = 1.2, color = "#44C96A") +
+  ggthemes::theme_clean() +
+  ylab("Temperature") +
+  theme(axis.title.x.bottom = element_blank()) 
+
+#relative humidity
+rel_humid_fig <- nov_weather %>% 
+  ggplot(aes(day, rel_humidity_week_avg)) +
+  geom_line(linewidth = 1.2, color = "#5e4fa2") +
+  ggthemes::theme_clean() +
+  ylab("Relative humidity") +
+  theme(axis.title.x.bottom = element_blank()) 
+
+#absolute humidity
+abs_humid_fig <- nov_weather %>% 
+  ggplot(aes(day, absolute_humidity_week_avg)) +
+  geom_line(linewidth = 1.2, color = "#C93218") +
+  ggthemes::theme_clean() +
+  ylab("Absolute humidity") +
+  theme(axis.title.x.bottom = element_blank()) 
+
+#soil moisture
+soil_moist_fig <- nov_weather %>% 
+  ggplot(aes(day, soil_moisture_week_avg)) +
+  geom_line(linewidth = 1.2, color = "#E07426") +
+  ggthemes::theme_clean() +
+  ylab("Soil moisture") +
+  theme(axis.title.x.bottom = element_blank()) 
+
+#rainfall
+rainfall_fig <- nov_weather %>% 
+  ggplot(aes(day, rainfall_cm_week_sum)) +
+  geom_line(linewidth = 1.2, color = "#1A8AA1") +
+  ggthemes::theme_clean() +
+  ylab("Rainfall") +
+  theme(axis.title.x.bottom = element_blank()) 
+
+ggpubr::ggarrange(nov_fig, temp_fig,
+          rel_humid_fig, abs_humid_fig,
+          rainfall_fig, soil_moist_fig,
+          nrow = 6,
+          labels = "auto")
+
+ggsave(here("figures/noro/wastewater_weather_timeseries_stack.tiff"),
+       width = 6, height = 10)
+```
+
+```{r}
+nov_weather %>% 
+  ggplot(aes(copies_per_1Mpmmov)) +
+  geom_histogram()
+
+nov_weather %>% 
+  mutate(log_copies = log(copies_per_1Mpmmov)) %>% 
+  summarize(average = mean(log_copies))
+
+nov_weather %>% 
+  mutate(log_copies = log(copies_per_1Mpmmov)) %>% 
+  ggplot(aes(day, log_copies)) +
+  geom_area() 
+
+nov_weather %>% 
+  mutate(log_copies = log(copies_per_1Mpmmov),
+         month = factor(month, levels = c(1,2,3,4,5,6,7,8,9,10,11,12))) %>% 
+  ggplot(aes(month, log_copies, color = month)) +
+  geom_boxplot() +
+  ggthemes::theme_clean()
+```
+
+```{r}
+nov_weather %>% 
+  ggplot(aes(x = day)) +
+  geom_area(aes(y = copies_per_1Mpmmov), color = "black", fill = "black") +
+  #geom_line(aes(y = soil_moisture_lag1*10^2), color = "#E07426",
+            #size = 1.2, position = position_nudge(y = 2.5*10^3)) +
+  #geom_line(aes(y = absolute_humidity_lag8*10^6.5), color = "#C93218",
+            #size = 1.2, position = position_nudge(y = 1*10^4)) +
+  #geom_line(aes(y = temp_c_lag8*10^2.5), color = "#44C96A",
+            #size = 1.2, position = position_nudge(y = 2*10^3)) +
+  geom_line(aes(y = rainfall_cm_lag4*10^3.9), color = "#1A8AA1",
+            size = 1.2) +
+  ggthemes::theme_clean()
+
+ggsave(here("figures/noro/wastewater_weather_timeseries_overlap.tiff"),
+       width = 7, height = 4)
+```
+
+# Summary stats
+
+```{r}
+
+```
+
+# Correlations
+
+```{r}
+#create matrix
+correlations <- nov_weather %>%
+  drop_na() %>% 
+  select(#'Norovirus conc.'=copies_per_1Mpmmov, 
+         'Temperature'=temp_c_week_avg,
+         'Relative Humidity'=rel_humidity_week_avg, 
+         'Absolute Humidity'=absolute_humidity_week_avg,
+         'Rainfall'=rainfall_cm_week_sum, 
+         'Soil Moisture'=soil_moisture_week_avg) %>% 
+  drop_na()
+
+correlations <- as.data.frame(correlation(correlations,
+                                          method = "kendall", 
+                                          ci = 0.95,
+                                          redundant = T)) %>% 
+  dplyr::select(Parameter1, Parameter2, tau, z, p) 
+
+#plot matrix
+correlations <- melt(correlations) %>% 
+  pivot_wider(names_from = variable, values_from = value)
+
+#correlations <- correlations %>%
+  #mutate(signif = as.character(ifelse(p <= 0.001, "***",p)),
+         #signif = ifelse(p > 0.001 & p <= 0.01, "**", signif),
+         #signif = ifelse(p > 0.01 & p <= 0.05, "*", signif),
+         #signif = ifelse(p > .05, "ns", signif))
+
+# Create the heatmap with numerical values
+corr_matrix <- ggplot(correlations, aes(x = Parameter1, y = Parameter2, 
+                                             fill = tau)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white",
+                       midpoint = 0, limit = c(-1, 1), space = "Lab",
+                       name="Tau") +
+  geom_text(aes(label = round(tau, 2)), color = "black", size = 3) +
+  geom_text(aes(label = p), size = 3, vjust = -1) +
+  ggthemes::theme_clean() + 
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, 
+                                   hjust = 1),
+        axis.title = element_blank()) +
+  coord_fixed()
+
+corr_matrix
+
+ggsave(here("figures/noro/corr_matrix.tiff"))
+```

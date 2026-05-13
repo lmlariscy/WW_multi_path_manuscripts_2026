@@ -1,0 +1,374 @@
+---
+title: "Correlation & Ordination Analysis"
+author: "Leah Lariscy"
+date: "2025-09-02"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+library(feasts)
+library(vegan)
+library(reshape2)
+library(corrplot)
+```
+
+# Load data
+
+```{r}
+wastewater_clean <- readRDS(here(
+  "data/processed/all_enterics_pmmov_norm.rds")) %>% 
+  rename(day = collection_date)
+
+weather_clean <- readRDS(here("data/processed/weather_all_variables.rds"))
+
+ww_weather <- full_join(wastewater_clean,weather_clean) %>% 
+  as.data.frame() %>% 
+  drop_na(Target) %>% #drop non-sampling dates 
+  group_by(day,Target) %>% 
+  summarize_if(is.numeric, mean) #average technical reps
+```
+
+## Drop nonquants (\<1 tech rep quantifiable)
+
+```{r}
+wastewater_quant <- wastewater_clean %>% 
+  group_by(Target,day) %>% 
+  filter(any(cq_lod == "detectable")) %>% 
+  summarize_if(is.numeric, mean) %>% #average technical reps
+  select(Target,day,copies_per_pmmov)
+
+wastewater_quant_pmmov <- wastewater_clean %>% 
+  group_by(Target,day) %>% 
+  filter(any(cq_lod == "detectable")) %>% 
+  summarize_if(is.numeric, mean) %>% #average technical reps
+  select(Target,day,pmmov_copy_num_L_avg)
+```
+
+```{r}
+weather_average <- weather_clean %>% 
+  select(where(~ n_distinct(.) > 1)) %>% 
+  select(day, contains("_average") & !contains("_7dma")
+         & !contains("_lag"))
+
+ww_weather_quant_avg <- full_join(wastewater_quant, weather_average) %>% 
+  as.data.frame() %>% 
+  drop_na(Target) #drop non-sampling dates
+
+ww_weather_quant <- full_join(wastewater_quant, weather_clean) %>% 
+  select(where(~ n_distinct(.) > 1)) %>% 
+  as.data.frame() %>% 
+  drop_na(Target) #drop non-sampling dates
+
+ww_weather_quant_pmmov <- full_join(wastewater_quant_pmmov,
+                                    weather_clean) %>% 
+  select(where(~ n_distinct(.) > 1)) %>% 
+  as.data.frame() %>% 
+  drop_na(Target)
+```
+
+# Multivariate analysis
+
+## Set up response variables (enterics)
+
+```{r}
+enterics <- ww_weather %>% 
+  select(day,Target,copies_per_pmmov) %>% 
+  pivot_wider(names_from = Target,
+              values_from = copies_per_pmmov) %>% 
+  as.data.frame()
+
+row.names(enterics) <- enterics$day 
+
+enterics <- enterics %>% 
+  select(!day)
+```
+
+## Set up predictor variables (weather)
+
+```{r}
+weather <- ww_weather %>% 
+  select(!c(Target,Cq,ID,copy_num_uL_rxn,copy_num_L,
+            pmmov_copy_num_L_avg,copies_per_pmmov)) %>% 
+  unique() %>% #remove duplicate rows
+  as.data.frame() 
+
+row.names(weather) <- weather$day 
+
+weather <- weather %>% 
+  select(!day) %>% 
+  select(where(~ n_distinct(.) > 1))
+```
+
+```{r}
+#rainfall
+weather %>% ggplot(aes(rainfall_7dma)) +
+  geom_histogram(binwidth = 1)
+
+rainfall <- weather %>% 
+  select(rainfall_7dma) %>% 
+  mutate(rain_levels = factor(cut(rainfall_7dma,
+                     breaks = 3,
+                     labels = c("low", "medium", "high"))))
+```
+
+## Create distance matrix for response
+
+```{r}
+enterics.dist <- vegdist(enterics)
+```
+
+## ANOSIM
+
+```{r}
+rainfall.ano <- with(rainfall, 
+                     anosim(enterics.dist, rain_levels))
+
+summary(rainfall.ano)
+
+plot(rainfall.ano)
+```
+
+## Mantel
+
+```{r}
+weather.dist <- vegdist(scale(weather), "euclid")
+
+mantel(enterics.dist, weather.dist)
+
+
+```
+
+## PERMANOVA
+
+```{r}
+weather_nonlag <- weather %>% 
+  select(!contains("_lag"))
+
+permanova <- adonis2(enterics ~ ., data = weather_nonlag, by = "terms")
+
+weather_lag <- weather %>% 
+  select(contains("_lag"))
+
+permanova_lag <- adonis2(enterics ~ ., data = weather_lag, by = "terms")
+
+permanova_all <- rbind(permanova, permanova_lag)
+
+permanova_sig <- permanova_all %>% 
+  filter(`Pr(>F)` <= .05)
+```
+
+## NMDS + envfit
+
+```{r}
+# Run NMDS
+nmds <- metaMDS(enterics, distance = "bray", k = 2, trymax = 100)
+
+# Site scores
+scores <- as.data.frame(scores(nmds, display = "sites"))
+scores$day <- rownames(scores)
+scores <- cbind(scores, weather)
+scores <- scores %>% 
+  mutate(season = case_when(
+    month(day) %in% 3:5  ~ "Spring",
+    month(day) %in% 6:8  ~ "Summer",
+    month(day) %in% 9:11 ~ "Fall",
+    TRUE                  ~ "Winter"
+  ),
+  year = factor(year(day)))
+
+# Fit environmental vectors
+fit <- envfit(nmds, weather, permutations = 999)
+
+# Extract vectors + p-values
+arrows <- as.data.frame(scores(fit, display = "vectors"))
+
+arrows1 <- as.data.frame(scores(fit, display = "vectors"))
+arrows1$variable <- rownames(arrows)
+arrows1$pval <- fit$vectors$pvals   # grab p-values
+
+# Keep only significant (p < 0.05) 
+arrows_sig <- arrows1 %>% filter(pval < 0.01)
+
+# Scale arrows (so they fit NMDS space nicely)
+mult <- ordiArrowMul(arrows, display = "sites")
+arrows_mult <- arrows * mult
+
+arrows_common <- intersect(rownames(arrows_sig),rownames(arrows_mult))
+arrows_sig <- cbind(arrows_mult[arrows_common, ],
+                    arrows_sig[arrows_common, ])
+arrows_sig <- arrows_sig %>% 
+  select(!3:4)
+
+#calculate centroids
+centroids_season <- scores %>%
+  group_by(season) %>%
+  summarise(NMDS1 = mean(NMDS1),
+            NMDS2 = mean(NMDS2))
+
+centroids_year <- scores %>%
+  group_by(year) %>%
+  summarise(NMDS1 = mean(NMDS1),
+            NMDS2 = mean(NMDS2))
+
+# Plot
+ggplot() +
+  geom_point(data = scores,
+             aes(x = NMDS1, y = NMDS2, shape = season),
+             size = 3, alpha = 0.8) +
+  geom_segment(data = arrows_sig,
+               aes(x = 0, y = 0, xend = NMDS1, yend = NMDS2,
+                   color = variable),
+               arrow = arrow(length = unit(0.25, "cm"))) +
+  geom_text(data = arrows_sig,
+            aes(x = NMDS1, y = NMDS2, label = variable),
+            vjust = -0.5, hjust = 0.5) +
+  theme_minimal() 
+```
+
+```{r}
+permanova_common <- intersect(rownames(arrows_mult),rownames(permanova_sig))
+arrows_permanova_sig <- cbind(arrows_mult[permanova_common, ],
+                    permanova_sig[permanova_common, ])
+arrows_permanova_sig$variable <- rownames(arrows_permanova_sig)
+
+# Plot
+ggplot() +
+  geom_point(data = scores,
+             aes(x = NMDS1, y = NMDS2, color = season),
+             size = 3, alpha = 0.8) +
+  geom_segment(data = arrows_permanova_sig,
+               aes(x = 0, y = 0, xend = NMDS1, yend = NMDS2),
+               arrow = arrow(length = unit(0.25, "cm")),
+               color = "black") +
+  geom_text(data = arrows_permanova_sig,
+            aes(x = NMDS1, y = NMDS2, label = variable),
+            vjust = -0.5, hjust = 0.5) +
+  theme_minimal() 
+
+ggsave(here("figures/ordination/nmds_arrows.tiff"))
+```
+
+### Centroids
+
+```{r}
+ggplot(scores, aes(x = NMDS1, y = NMDS2, color = season)) +
+  geom_point(alpha = 0.7, aes(shape = year), size = 3) +
+  stat_ellipse(level = 0.95, type = "t") +  # 95% confidence ellipse
+  geom_point(data = centroids_season, aes(x = NMDS1, y = NMDS2),
+             size = 5, shape = 4, stroke = 3) +
+  theme_minimal()
+```
+
+```{r}
+ggplot(scores, aes(x = NMDS1, y = NMDS2, color = year)) +
+  geom_point(alpha = 0.7, aes(shape = season), size = 3) +
+  stat_ellipse(level = 0.95, type = "t") +  # 95% confidence ellipse
+  geom_point(data = centroids_year, aes(x = NMDS1, y = NMDS2),
+             size = 5, shape = 4, stroke = 3) +
+  theme_minimal()
+```
+
+# Pairwise analysis
+
+## all weather variables
+
+```{r}
+#nov
+corr_nov_all <- ww_weather_quant %>% 
+  filter(Target == "nov") %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+corr_nov_all_melt <- melt(corr_nov_all) %>% 
+  filter(Var2 == "copies_per_pmmov")
+
+#inva
+corr_inva_all <- ww_weather_quant %>% 
+  filter(Target == "inva") %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+corr_inva_all_melt <- melt(corr_inva_all) %>% 
+  filter(Var2 == "copies_per_pmmov")
+
+#ev
+corr_ev_all <- ww_weather_quant %>% 
+  filter(Target == "ev") %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+corr_ev_all_melt <- melt(corr_ev_all) %>% 
+  filter(Var2 == "copies_per_pmmov")
+
+#pmmov
+corr_pmmov_all <- ww_weather_quant_pmmov %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+corr_pmmov_all_melt <- melt(corr_pmmov_all) %>% 
+  filter(Var2 == "pmmov_copy_num_L_avg")
+
+#hipo
+corr_hipo_all <- ww_weather_quant %>% 
+  filter(Target == "hipo") %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+corr_hipo_all_melt <- melt(corr_nov_all) %>% 
+  filter(Var2 == "copies_per_pmmov")
+```
+
+## weather avg
+
+```{r}
+corr_nov_avg <- ww_weather_quant_avg %>%
+  filter(Target == "nov") %>% 
+  select(!c(Target,day)) %>% 
+  drop_na() %>% 
+  cor(method = "spearman")
+
+# Reshape the correlation matrix using melt
+corr_nov_avg_melt <- melt(corr_nov_avg) %>% 
+  filter(as.numeric(Var1) > as.numeric(Var2))
+
+# Create the heatmap with numerical values
+ggplot(corr_nov_avg_melt, 
+       aes(x = Var1, y = Var2, fill = value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white",
+                       midpoint = 0, limit = c(-1, 1), space = "Lab",
+                       name="Rho") +
+  geom_text(aes(label = round(value, 2)), color = "black", size = 2.5) +
+  ggthemes::theme_clean() + 
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, 
+                                   hjust = 1),
+        axis.title = element_blank()) +
+  coord_fixed()
+```
+
+## weather
+
+```{r}
+weather %>% ggplot(aes(temp_min)) + 
+  geom_histogram()
+
+temp_min <- weather %>% 
+  select(temp_min) %>% 
+  mutate(temp_levels = factor(cut(temp_min,
+                     breaks = 2,
+                     labels = c("low", "high"))))
+
+dispersion <- betadisper(enterics.dist, group=temp_min$temp_levels)
+permutest(dispersion)
+plot(dispersion, hull=FALSE, ellipse=TRUE) ##sd ellipse
+```

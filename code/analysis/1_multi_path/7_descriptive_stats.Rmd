@@ -1,0 +1,1316 @@
+---
+title: "Descriptive & basic stats analysis on wastewater data"
+author: "Leah Lariscy"
+date: "2025-11-20"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+library(feasts)
+library(tsibble)
+```
+
+# Load data
+
+```{r}
+enterics_norm <- readRDS(here("data/processed/all_enterics_pmmov_norm.rds"))
+
+all_targets <- readRDS(here("data/processed/all_targets_quant.rds"))
+
+Noro_outbreaks <- read_rds(
+  here("data/processed/clinical/noro_outbreaks.rds"))
+
+Salmonella_cases <- read_rds(
+  here("data/processed/clinical/salmonella_cases.rds"))
+
+Campy_cases <- read_rds(
+  here("data/processed/clinical/campy_cases.rds"))
+```
+
+## Average technical reps & mutate
+
+```{r}
+enterics_norm_avg <- enterics_norm %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(copies_per_1Mpmmov = mean(copies_per_pmmov)*1e6,
+            n = n(),
+            n_miss = sum(is.na(Cq)),
+            n_pos = as.double(n-n_miss),
+            pos_rate = round(n_pos/n, digits = 2)) %>% 
+  mutate(detect = if_else(pos_rate > 0, "yes", "no")) %>% 
+  ungroup() %>% 
+  mutate(week = tsibble::yearweek(collection_date),
+         week_num = week(collection_date)) %>% 
+  mutate(season = ifelse(week_num >= 11 & week_num < 25, 
+                         "spring", week_num)) %>% 
+  mutate(season = ifelse(week_num >= 25 & week_num < 38, 
+                         "summer", season)) %>% 
+  mutate(season = ifelse(week_num >= 38 & week_num < 51, 
+                         "fall", season)) %>% 
+  mutate(season = ifelse(week_num >= 51 | week_num < 11, 
+                         "winter", season)) %>% 
+  mutate(week_num2 = as.numeric(week),
+  season = factor(season, levels = c("spring","summer","fall","winter")),
+  year = factor(year(collection_date)),
+  month = factor(month(collection_date))) %>% 
+  mutate(year_num = ifelse(week_num2 <= 2718,
+                       "1", week_num2)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2719 & week_num2 <= 2770,
+                       "2", year_num)) %>% 
+  mutate(year_num = ifelse(week_num2 >= 2771,
+                       "3", year_num)) %>% 
+  mutate(year_num = as.factor(year_num))
+
+detection_counts_season <- enterics_norm_avg %>% 
+  mutate(detect = if_else(detect == "yes", 1, 0)) %>% 
+  group_by(Target,season) %>% 
+  summarize(season_detections = sum(detect))
+```
+
+## Combine ww & clinical
+
+```{r}
+Noro_outbreaks$year_month <- format(Noro_outbreaks$date, "%Y-%m")
+
+enterics_norm_avg$year_month <- 
+  format(enterics_norm_avg$collection_date, "%Y-%m")
+
+noro_norm_avg <- enterics_norm_avg %>% 
+  filter(Target == "nov")
+
+wastewater_clinical_noro <- left_join(noro_norm_avg, Noro_outbreaks,
+                                      by = "year_month") %>% 
+  mutate(outbreak = ifelse(is.na(date), "no", "yes"),
+         Illnesses = ifelse(is.na(Illnesses), 0, Illnesses))
+```
+
+```{r}
+Salmonella_cases$year_month <- format(Salmonella_cases$date, "%Y-%m")
+
+Salmonella_cases_clean <- Salmonella_cases %>% 
+  group_by(year_month) %>% 
+  summarize(cases = sum(`Number of isolates`))
+
+inva_norm_avg <- enterics_norm_avg %>% 
+  filter(Target == "inva")
+
+wastewater_clinical_inva <- left_join(inva_norm_avg, Salmonella_cases_clean,
+                                      by = "year_month")
+```
+
+```{r}
+Campy_cases$year_month <- format(Campy_cases$date, "%Y-%m")
+
+Campy_cases_clean <- Campy_cases %>% group_by(year_month) %>% 
+  summarize(cases = sum(`Number of isolates`))
+
+hipo_norm_avg <- enterics_norm_avg %>% filter(Target == "hipo")
+
+wastewater_clinical_hipo <- left_join(hipo_norm_avg, Campy_cases_clean, 
+                                      by = "year_month") %>% 
+  mutate(cases = ifelse(is.na(cases), 0, cases))
+```
+
+# Analysis
+
+## Timeseries
+
+```{r}
+#create plotting function
+timeseries_norm_plot <- function(data, 
+                                 var, 
+                                 string, 
+                                 x, 
+                                 y,
+                                 detect,
+                                 title,
+                                 path = ".") {
+ plot <- data %>%
+    filter(str_detect({{ var }}, string)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_line() +
+    geom_point(aes(color = detect == "no"), size = 2) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+    scale_x_date(date_breaks = "6 months") +
+    xlab("Collection Date") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) +
+  ggthemes::theme_clean()
+ theme(axis.title.x.bottom = element_text(angle = 45))
+ 
+ file_name <- paste0(path, "/", string, "_", "norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+```{r}
+#run plotting function for each target
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "nov",
+                     x = collection_date,
+                     y = copies_per_1Mpmmov,
+                     detect = detect,
+                     title = "Norovirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "cv",
+                     x = collection_date,
+                     y = copies_per_1Mpmmov,
+                     detect = detect,
+                     title = "Coxsackievirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "ev",
+                     x = collection_date,
+                     y = copies_per_1Mpmmov,
+                     detect = detect,
+                     title = "Enterovirus",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "inva",
+                     x = collection_date,
+                     y = copies_per_1Mpmmov,
+                     detect = detect,
+                     title = "Salmonella",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+
+timeseries_norm_plot(data = enterics_norm_avg,
+                     var = Target,
+                     string = "hipo",
+                     x = collection_date,
+                     y = copies_per_1Mpmmov,
+                     detect = detect,
+                     title = "Campylobacter",
+                     path = here("figures/exploratory/wastewater/timeseries"))
+```
+
+## Box plots (year/season)
+
+```{r}
+#filter for detects only
+enterics_norm_detect <- enterics_norm_avg %>% 
+  filter(detect == "yes") %>% 
+  mutate(season_year = paste(season, "_", year_num))
+
+#create plotting function
+boxplot_season_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 year,
+                                 string2,
+                                 x, 
+                                 y,
+                                 title,
+                                 path = ".") {
+
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           str_detect({{ year }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F) +
+    xlab("Season") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) + 
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_year", string2,
+                     "season_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+```{r}
+#run plotting function on Norovirus
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on CV
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "CV 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "CV 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "CV 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on EV
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "EV 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "EV 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "EV 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on Salmonella
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on Campylobacter
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+## Bar plots (year/season)
+
+```{r}
+#create plotting function
+barplot_season_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 year,
+                                 string2,
+                                 x, 
+                                 y,
+                                 title,
+                                 path = ".") {
+
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           str_detect({{ year }}, string2)) %>%
+    group_by(season) %>% 
+    summarize(copies_per_1Bpmmov = sum(copies_per_1Bpmmov)) %>% 
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_bar(stat = "identity") +
+    xlab("Season") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) + 
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_year", string2,
+                     "season_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+```{r}
+#run plotting function on Noro
+barplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "1",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2021-2022",
+                         path = 
+                           here("figures/exploratory/wastewater/barplots"))
+
+barplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "2",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2022-2023",
+                         path = 
+                           here("figures/exploratory/wastewater/barplots"))
+
+barplot_season_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         year = year_num,
+                         string2 = "3",
+                         x = season,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus 2023-2024",
+                         path = 
+                           here("figures/exploratory/wastewater/barplots"))
+```
+
+### Kruskal-Wallis
+
+```{r}
+#write function
+kw_function <- function(data,
+                   target,
+                   string1,
+                   year,
+                   string2,
+                   x,
+                   y) {
+  
+  data <- data %>% 
+  filter(str_detect({{ target }}, string1),
+         str_detect({{ year }}, string2)) 
+  
+kw_result <- kruskal.test(copies_per_1Bpmmov ~ season,
+                     data = data)
+
+print(paste("year",string2))
+print(kw_result)
+}
+```
+
+```{r}
+#run function on Norovirus
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               year = year_num,
+               string2 = "1",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               year = year_num,
+               string2 = "2",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               year = year_num,
+               string2 = "3",
+               x = copies_per_1Bpmmov,
+               y = season)
+```
+
+```{r}
+#run function on Enterovirus
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               year = year_num,
+               string2 = "1",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               year = year_num,
+               string2 = "2",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               year = year_num,
+               string2 = "3",
+               x = copies_per_1Bpmmov,
+               y = season)
+```
+
+```{r}
+#run function on Salmonella
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               year = year_num,
+               string2 = "1",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               year = year_num,
+               string2 = "2",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               year = year_num,
+               string2 = "3",
+               x = copies_per_1Bpmmov,
+               y = season)
+```
+
+```{r}
+#run function on Campylobacter
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               year = year_num,
+               string2 = "1",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               year = year_num,
+               string2 = "2",
+               x = copies_per_1Bpmmov,
+               y = season)
+
+kw_function(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               year = year_num,
+               string2 = "3",
+               x = copies_per_1Bpmmov,
+               y = season)
+```
+
+### Norovirus significance
+
+```{r}
+#norovirus 2021
+enterics_norm_detect %>% 
+  filter(str_detect(Target, "nov")#,
+         #str_detect(year_num, "1")
+         ) %>% 
+  ggplot(aes(x = season, y = copies_per_1Bpmmov)) +
+  geom_boxplot(outliers = T) +
+  ggsignif::stat_signif(comparisons = 
+                          list(#c("spring", "winter"),
+                               c("winter", "summer"),
+                               c("winter", "fall")),
+                        y_position = c( #3.3e7,
+                                       3e7, 2.6e7),
+               map_signif_level = TRUE) +
+  ggtitle("Norovirus 2021-2022") +
+  ggthemes::theme_clean()
+
+#norovirus 2022
+enterics_norm_detect %>% 
+  filter(str_detect(Target, "nov"),
+         str_detect(year_num, "2")) %>% 
+  ggplot(aes(x = season, y = copies_per_1Bpmmov)) +
+  geom_boxplot(outliers = T) +
+  ggsignif::stat_signif(comparisons = 
+                          list(#c("fall", "spring"),
+                               c("fall", "summer"),
+                               c("winter", "fall"),
+                               c("spring", "summer")),
+                        y_position = c(#3.6e7, 
+                                       3.3e7, 3e7, 2.6e7),
+               map_signif_level = TRUE) +
+  ggtitle("Norovirus 2022-2023") +
+  ggthemes::theme_clean()
+
+#norovirus 2023
+enterics_norm_detect %>% 
+  filter(str_detect(Target, "nov"),
+         str_detect(year_num, "3")) %>% 
+  ggplot(aes(x = season, y = copies_per_1Bpmmov)) +
+  geom_boxplot(outliers = T) +
+  ggsignif::stat_signif(comparisons = 
+                          list(#c("winter", "spring"),
+                               #c("fall", "summer"),
+                               c("winter", "fall")),
+                        y_position = c(#3.6e7, 3.3e7, 
+                          3e7),
+               map_signif_level = TRUE) +
+  ggtitle("Norovirus 2023-2024") +
+  ggthemes::theme_clean()
+```
+
+## Box plots (season/year)
+
+```{r}
+#create plotting function
+boxplot_year_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 season,
+                                 string2,
+                                 x, 
+                                 y,
+                                 title,
+                                 path = ".") {
+
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1),
+           str_detect({{ season }}, string2)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F) +
+    xlab("Year") +
+    geom_hline(yintercept = 1.5e5, alpha = 0) +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) + 
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1, "_", string2,
+                     "_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+```{r}
+#run plotting function on CV
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         season = season,
+                         string2 = "spring",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "CV Spring",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         season = season,
+                         string2 = "summer",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "CV Summer",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         season = season,
+                         string2 = "fall",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "CV Fall",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "cv",
+                         season = season,
+                         string2 = "winter",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "CV Winter",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on EV
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         season = season,
+                         string2 = "spring",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "EV Spring",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         season = season,
+                         string2 = "summer",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "EV Summer",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         season = season,
+                         string2 = "fall",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "EV Fall",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "ev",
+                         season = season,
+                         string2 = "winter",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "EV Winter",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on Salmonella
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         season = season,
+                         string2 = "spring",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella Spring",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         season = season,
+                         string2 = "summer",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella Summer",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         season = season,
+                         string2 = "fall",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella Fall",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "inva",
+                         season = season,
+                         string2 = "winter",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Salmonella Winter",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on Campylobacter
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         season = season,
+                         string2 = "spring",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter Spring",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         season = season,
+                         string2 = "summer",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter Summer",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         season = season,
+                         string2 = "fall",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter Fall",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "hipo",
+                         season = season,
+                         string2 = "winter",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Campylobacter Winter",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+```{r}
+#run plotting function on Norovirus
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         season = season,
+                         string2 = "spring",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus Spring",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         season = season,
+                         string2 = "summer",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus Summer",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         season = season,
+                         string2 = "fall",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus Fall",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_year_norm_plot(data = enterics_norm_detect,
+                         target = Target,
+                         string1 = "nov",
+                         season = season,
+                         string2 = "winter",
+                         x = year_num,
+                         y = copies_per_1Bpmmov,
+                         title = "Norovirus Winter",
+                         path = 
+                           here("figures/exploratory/wastewater/boxplots"))
+```
+
+### Kruskal-Wallis
+
+```{r}
+#write function
+kw_function2 <- function(data,
+                   target,
+                   string1,
+                   season,
+                   string2) {
+  
+  data <- data %>% 
+  filter(str_detect({{ target }}, string1),
+         str_detect({{ season }}, string2)) 
+  
+kw_result <- kruskal.test(copies_per_1Bpmmov ~ year,
+                     data = data)
+print(string2)
+print(kw_result)
+}
+```
+
+```{r}
+#run function on Norovirus
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               season = season,
+               string2 = "spring")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               season = season,
+               string2 = "summer")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               season = season,
+               string2 = "fall")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "nov",
+               season = season,
+               string2 = "winter")
+```
+
+```{r}
+#run function on Salmonella
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               season = season,
+               string2 = "spring")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               season = season,
+               string2 = "summer")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               season = season,
+               string2 = "fall")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "inva",
+               season = season,
+               string2 = "winter")
+```
+
+```{r}
+#run function on Enterovirus
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               season = season,
+               string2 = "spring")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               season = season,
+               string2 = "summer")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               season = season,
+               string2 = "fall")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "ev",
+               season = season,
+               string2 = "winter")
+```
+
+```{r}
+#run function on campylobacter
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               season = season,
+               string2 = "spring")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               season = season,
+               string2 = "summer")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               season = season,
+               string2 = "fall")
+
+kw_function2(data = enterics_norm_detect,
+               target = Target,
+               string1 = "hipo",
+               season = season,
+               string2 = "winter")
+```
+
+## Box plots (year)
+
+```{r}
+#create plotting function
+boxplot_norm_plot <- function(data, 
+                                 target, 
+                                 string1, 
+                                 x, 
+                                 y,
+                                 title,
+                                 path = ".") {
+
+ plot <- data %>%
+    filter(str_detect({{ target }}, string1)) %>%
+    ggplot(aes(x = {{ x }}, y = {{ y }})) +
+    geom_boxplot(outliers = F) +
+    xlab("Year") +
+    ylab("Copies per Copy of PMMoV") +
+    ggtitle(paste(title)) + 
+  ggthemes::theme_clean()
+ 
+ file_name <- paste0(path, "/", string1,
+                     "year_norm", ".tiff")
+  ggsave(file_name, plot, width = 8, height = 4)
+  return(plot)
+}
+```
+
+```{r}
+boxplot_norm_plot(data = enterics_norm_detect,
+                  target = Target,
+                  string1 = "nov",
+                  x = year_num,
+                  y = copies_per_1Bpmmov,
+                  title = "Norovirus by year",
+                  path = here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_norm_plot(data = enterics_norm_detect,
+                  target = Target,
+                  string1 = "cv",
+                  x = year_num,
+                  y = copies_per_1Bpmmov,
+                  title = "Coxsackievirus by year",
+                  path = here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_norm_plot(data = enterics_norm_detect,
+                  target = Target,
+                  string1 = "ev",
+                  x = year_num,
+                  y = copies_per_1Bpmmov,
+                  title = "Enterovirus by year",
+                  path = here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_norm_plot(data = enterics_norm_detect,
+                  target = Target,
+                  string1 = "inva",
+                  x = year_num,
+                  y = copies_per_1Bpmmov,
+                  title = "Salmonella by year",
+                  path = here("figures/exploratory/wastewater/boxplots"))
+
+boxplot_norm_plot(data = enterics_norm_detect,
+                  target = Target,
+                  string1 = "hipo",
+                  x = year_num,
+                  y = copies_per_1Bpmmov,
+                  title = "Campylobacter by year",
+                  path = here("figures/exploratory/wastewater/boxplots"))
+```
+
+### ANOVAs
+
+```{r}
+#write function
+kw_function3 <- function(data,
+                   target,
+                   string1) {
+  
+  data <- data %>% 
+  filter(str_detect({{ target }}, string1)) 
+  
+kw_result <- kruskal.test(copies_per_1Bpmmov ~ year,
+                     data = data)
+print(string1)
+print(kw_result)
+}
+
+kw_function3(data = enterics_norm_detect,
+                target = Target,
+                string1 = "nov")
+
+kw_function3(data = enterics_norm_detect,
+                target = Target,
+                string1 = "cv")
+
+kw_function3(data = enterics_norm_detect,
+                target = Target,
+                string1 = "ev")
+
+kw_function3(data = enterics_norm_detect,
+                target = Target,
+                string1 = "inva")
+
+kw_function3(data = enterics_norm_detect,
+                target = Target,
+                string1 = "hipo")
+```
+
+## Clinical
+
+### Salmonella
+
+```{r}
+wastewater_clinical_inva %>% 
+  ggplot(aes(x = collection_date)) +
+  geom_area(aes(y = cases*2000), alpha = .3, fill = "blue") +
+  geom_line(aes(y = copies_per_1Bpmmov)) +
+  geom_point(aes(y = copies_per_1Bpmmov,
+                 color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+  ggtitle("Salmonella") +
+  ylab("Copies Per Copy of PMMoV") +
+    scale_x_date(date_breaks = "6 months") +
+  ggthemes::theme_clean()
+```
+
+### Campylobacter
+
+```{r}
+#Campy
+wastewater_clinical_hipo %>% 
+  ggplot(aes(x = collection_date)) +
+  geom_area(aes(y = cases*5000), alpha = .3, fill = "blue") +
+  geom_line(aes(y = copies_per_1Bpmmov)) +
+  geom_point(aes(y = copies_per_1Bpmmov,
+                 color = detect == "no"), size = 3) +
+    scale_color_manual(name="Detected", values=c("#349E4A", "black"), 
+                      labels=c("Yes","No")) +
+  ggtitle("Campylobacter") +
+  ylab("Copies Per Copy of PMMoV") +
+    scale_x_date(date_breaks = "6 months") +
+  ggthemes::theme_clean()
+
+```
+
+### Norovirus
+
+```{r}
+#Noro
+wastewater_clinical_noro %>% 
+  group_by(collection_date) %>% 
+  summarize(cases = sum(Illnesses),
+            copies_per_1Bpmmov = mean(copies_per_1Bpmmov)) %>% 
+  ggplot(aes(x = collection_date)) +
+  geom_area(aes(y = cases*1e6), alpha = .3, fill = "blue") +
+  geom_line(aes(y = copies_per_1Bpmmov)) +
+  geom_point(aes(y = copies_per_1Bpmmov), color = "#349E4A") +
+  ylab("Copies Per Copy of PMMoV") +
+    scale_x_date(date_breaks = "6 months") +
+  ggthemes::theme_clean()
+```
+
+### Box plots (year)
+
+```{r}
+wastewater_clinical_inva %>% 
+  ggplot(aes(year_num, cases)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  ggtitle("Salmonella by year")
+
+wastewater_clinical_hipo %>% 
+  ggplot(aes(year_num, cases)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  ggtitle("Campylobacter by year")
+
+wastewater_clinical_noro %>% 
+  ggplot(aes(year_num, Illnesses)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  ggtitle("Norovirus by year")
+```
+
+### Kruskal-Wallis
+
+```{r}
+#Norovirus
+print(paste("noro"))
+kruskal.test(Illnesses ~ year_num,
+             data = wastewater_clinical_noro)
+
+#Salmonella
+print(paste("salmonella"))
+kruskal.test(cases ~ year_num,
+             data = wastewater_clinical_inva)
+
+#Campylobacter
+print(paste("campy"))
+kruskal.test(cases ~ year_num,
+             data = wastewater_clinical_hipo)
+```
+
+### Correlations
+
+```{r}
+#Norovirus
+nov_lag <- wastewater_clinical_noro %>% 
+  group_by(year_month) %>% 
+  summarize(cases_month = mean(Illnesses),
+            copies_month = mean(copies_per_1Bpmmov)) %>% 
+  select(cases_month, copies_month)
+  
+nov_month %>% 
+  filter(cases_month > 0) %>% 
+  cor(method = "spearman")
+
+nov_month %>% 
+  filter(cases_month > 0) %>% 
+  ggplot(aes(cases_month, copies_month)) +
+  geom_point()
+  
+#Salmonella
+inva_month <- wastewater_clinical_inva %>% 
+  group_by(year_month) %>% 
+  summarize(cases_month = mean(cases),
+            copies_month = mean(copies_per_1Bpmmov)) %>% 
+  select(cases_month, copies_month)
+
+inva_month %>% cor(method = "spearman")
+
+inva_month %>% 
+  ggplot(aes(cases_month, copies_month)) +
+  geom_point()
+
+#Campylobacter
+hipo_month <- wastewater_clinical_hipo %>% 
+  group_by(year_month) %>% 
+  summarize(cases_month = mean(cases),
+            copies_month = mean(copies_per_1Bpmmov)) %>% 
+  select(cases_month, copies_month)
+
+hipo_month %>% cor(method = "spearman")
+
+hipo_month %>% 
+  ggplot(aes(cases_month,copies_month)) + 
+  geom_point()
+```

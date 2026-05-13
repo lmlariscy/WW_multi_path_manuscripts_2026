@@ -1,0 +1,537 @@
+---
+title: "Weather cleaning"
+author: "Leah Lariscy"
+date: "2025-08-27"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+```
+
+# Load data & clean
+
+```{r}
+#downloaded from https://athensclarke.weatherstem.com/data?refer=/uga
+#daily averages
+geo_building <- read_csv(here(
+            "data/raw/weather/GeoBldg_weather_data251027.csv")) %>% 
+  rename(wind_10m = `10 Minute Wind Gust`,
+         wind = `Anemometer`,
+         pressure = `Barometer`,
+         pressure_tend = `Barometer Tendency`,
+         condensation = `Condensation / Dew`,
+         dewpoint = Dewpoint,
+         heat_index = `Heat Index`,
+         rel_humidity = Hygrometer,
+         rainfall = `Rain Gauge`,
+         rain_rate = `Rain Rate`,
+         solar_rad = `Solar Radiation Sensor`,
+         temp = Thermometer,
+         soil_moisture = `Tomato Patch Soil Moisture`,
+         soil_temp = `Tomato Patch Soil Temp`,
+         uv_rad = `UV Radiation Sensor`,
+         wet_bulb_temp = `Wet Bulb Globe Temperature`,
+         wind_chill = `Wind Chill`,
+         wind_direction = `Wind Vane`,
+         day = Timestamp) %>% 
+  mutate(soil_moisture = as.double(soil_moisture),
+         day = as.Date(day),
+         temp_c = (temp-32)*(5/9),
+         rainfall_cm = (rainfall*2.54),
+         svp = exp(23.3265 - (3802.7/(temp_c + 237.18)) 
+                   - ((472.68/(temp_c + 273.18))^2)),
+         absolute_humidity = (0.622*svp*rel_humidity)/
+           (10132500 - (svp*rel_humidity))) %>% 
+  filter(day >= "2020-08-01" & day <= "2024-3-01") %>% 
+    select(day, temp_c, rel_humidity, 
+           soil_moisture, rainfall_cm, absolute_humidity)
+
+
+bot_gardens <- read_csv(here(
+  "data/raw/weather/BotGrdns_weather_data251027.csv")) %>% 
+  rename(wind_10m = `10 Minute Wind Gust`,
+         wind = `Anemometer`,
+         pressure = `Barometer`,
+         pressure_tend = `Barometer Tendency`,
+         condensation = `Condensation / Dew`,
+         dewpoint = Dewpoint,
+         heat_index = `Heat Index`,
+         rel_humidity = Hygrometer,
+         rainfall = `Rain Gauge`,
+         rain_rate = `Rain Rate`,
+         uv_rad = `UV Radiation Sensor`,
+         wet_bulb_temp = `Wet Bulb Globe Temperature`,
+         wind_chill = `Wind Chill`,
+         wind_direction = `Wind Vane`,
+         solar_rad = `Solar Radiation Sensor`,
+         temp = Thermometer,
+         soil_moisture = `Soil Moisture (12 in)`,
+         soil_temp = `Soil Temperature (12 in)`,
+         day = Timestamp) %>% 
+  mutate(soil_moisture = as.double(soil_moisture),
+         day = as.Date(day),
+         temp_c = (temp-32)*(5/9),
+         rainfall_cm = (rainfall*2.54),
+         svp = exp(23.3265 - (3802.7/(temp_c + 237.18)) 
+                   - ((472.68/(temp_c + 273.18))^2)),
+         absolute_humidity = (0.622*svp*rel_humidity)/
+           (10132500 - (svp*rel_humidity))) %>% 
+  filter(day >= "2020-08-01" & day <= "2024-3-01") %>% 
+    select(day, temp_c, rel_humidity, 
+           soil_moisture, rainfall_cm, absolute_humidity)
+
+butts_mehre <- read_csv(here(
+            "data/raw/weather/ButtsMehre_weather_data251027.csv")) %>% 
+  rename(wind_10m = `10 Minute Wind Gust`,
+         wind = `Anemometer`,
+         pressure = `Barometer`,
+         pressure_tend = `Barometer Tendency`,
+         dewpoint = Dewpoint,
+         heat_index = `Heat Index`,
+         rel_humidity = Hygrometer,
+         rainfall = `Rain Gauge`,
+         rain_rate = `Rain Rate`,
+         solar_rad = `Solar Radiation Sensor`,
+         temp = Thermometer,
+         uv_rad = `UV Radiation Sensor`,
+         wet_bulb_temp = `Wet Bulb Globe Temperature`,
+         wind_chill = `Wind Chill`,
+         wind_direction = `Wind Vane`,
+         day = Timestamp) %>% 
+  mutate(day = as.Date(day),
+         temp_c = (temp-32)*(5/9),
+         rainfall_cm = (rainfall*2.54),
+         svp = exp(23.3265 - (3802.7/(temp_c + 237.18)) 
+                   - ((472.68/(temp_c + 273.18))^2)),
+         absolute_humidity = (0.622*svp*rel_humidity)/
+           (10132500 - (svp*rel_humidity))) %>% 
+  filter(day >= "2020-08-01" & day <= "2024-3-01") %>% 
+    select(day, temp_c, rel_humidity,
+           rainfall_cm, absolute_humidity)
+```
+
+```{r}
+#examine soil moisture
+geo_soil_moisture <- read_csv(here(
+            "data/raw/weather/GeoBldg_weather_data251027.csv")) %>%
+  rename(soil_moisture = `Tomato Patch Soil Moisture`) %>% 
+  select(soil_moisture, Timestamp)
+
+gardens_soil_moisture <- read_csv(here(
+  "data/raw/weather/BotGrdns_weather_data251027.csv")) %>% 
+  rename(soil_moisture_6in = `Soil Moisture (6 in)`,
+         soil_moisture_12in = `Soil Moisture (12 in)`) %>% 
+  mutate(soil_moisture_6in = as.double(soil_moisture_6in),
+         soil_moisture_12in = as.double(soil_moisture_12in)) %>% 
+  select(soil_moisture_6in, soil_moisture_12in, Timestamp)
+
+geo_soil_moisture %>% 
+  ggplot(aes(x = soil_moisture)) +
+  geom_histogram()
+
+gardens_soil_moisture %>% 
+  ggplot(aes(x = soil_moisture_6in)) +
+  geom_histogram() +
+  geom_hline(yintercept = 12500)
+
+gardens_soil_moisture %>% 
+  ggplot(aes(x = soil_moisture_12in)) +
+  geom_histogram() +
+  geom_hline(yintercept = 12500)
+
+right_join(geo_soil_moisture,gardens_soil_moisture) %>% 
+  ggplot(aes(x = Timestamp)) +
+  #geom_line(aes(y = soil_moisture_6in), color = "red") +
+  geom_line(aes(y = soil_moisture_12in), color = "green") +
+  geom_line(aes(y = soil_moisture)) 
+
+right_join(geo_soil_moisture,gardens_soil_moisture) %>% 
+  ggplot(aes(soil_moisture_6in, soil_moisture)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq()
+
+right_join(geo_soil_moisture,gardens_soil_moisture) %>% 
+  ggplot(aes(soil_moisture_12in, soil_moisture)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq()
+
+right_join(geo_soil_moisture,gardens_soil_moisture) %>% 
+  mutate(soil_moisture_avg = (soil_moisture_6in*soil_moisture_12in)/2) %>% 
+  ggplot(aes(soil_moisture_avg, soil_moisture)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq()
+
+right_join(geo_soil_moisture,gardens_soil_moisture) %>% 
+  ggplot(aes(soil_moisture_12in, soil_moisture_6in)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggpmisc::stat_ma_eq()
+```
+
+# Wrangle
+
+## avg all stations by day & lag
+
+```{r}
+soil_moisture_avg <- bind_rows(geo_building, bot_gardens) %>% 
+  select(day,soil_moisture) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, mean)
+
+geo_building_rain <- geo_building %>% 
+  select(day, rainfall_cm) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, sum)
+
+bot_gardens_rain <- bot_gardens %>% 
+  select(day, rainfall_cm) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, sum)
+
+butts_mehre_rain <- butts_mehre %>% 
+  select(day, rainfall_cm) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, sum)
+
+rainfall_total <- bind_rows(geo_building, bot_gardens, butts_mehre) %>% 
+  select(day, rainfall_cm) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, mean)
+
+all_stations_avg <- bind_rows(geo_building, bot_gardens, butts_mehre) %>% 
+  select(!c(soil_moisture,rainfall_cm)) %>% 
+  group_by(day) %>% 
+  summarize_if(is.numeric, mean)
+
+all_stations_avg <- full_join(all_stations_avg,soil_moisture_avg)
+#all_stations_avg <- full_join(all_stations_avg,rainfall_total)
+
+all_stations_avg_lag1 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 6),
+                .names = "{.col}_lag1")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag2 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 13),
+                .names = "{.col}_lag2")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag4 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 27),
+                .names = "{.col}_lag4")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag6 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 41),
+                .names = "{.col}_lag6")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag8 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 55),
+                .names = "{.col}_lag8")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag10 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 69),
+                .names = "{.col}_lag10")) %>% 
+  select(contains("lag"))
+
+all_stations_avg_lag12 <- all_stations_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 83),
+                .names = "{.col}_lag12")) %>% 
+  select(contains("lag"))
+
+all_stations_avg <- bind_cols(all_stations_avg,all_stations_avg_lag1,
+                              all_stations_avg_lag2,all_stations_avg_lag4,
+                              all_stations_avg_lag6,all_stations_avg_lag8,
+                              all_stations_avg_lag10, all_stations_avg_lag12)
+
+saveRDS(all_stations_avg,
+        here("data/processed/weather/all_stations_day_avg.rds"))
+```
+
+### Weekly averages
+
+```{r}
+#summarize by week
+all_stations_weekly_avg <- all_stations_avg %>% 
+  mutate(week = yearweek(day)) %>% 
+  group_by(week) %>% 
+  summarize(across(where(is.numeric),
+                   ~ mean(.x),
+                   .names = "{.col}_week_avg")) %>% 
+  select(contains("week"))
+
+rainfall_weekly_total <- rainfall_total %>% 
+  mutate(week = yearweek(day)) %>% 
+  group_by(week) %>% 
+  summarize(across(where(is.numeric),
+                   ~ sum(.x),
+                   .names = "{.col}_week_sum")) %>% 
+  select(contains("week"))
+
+#weekly lags 
+weekly_avg_lag1 <- all_stations_weekly_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 1),
+                .names = "{.col}_lag1")) %>% 
+  select(contains("lag"))
+
+rainfall_lag1 <- rainfall_weekly_total %>% 
+  mutate(rainfall_cm_week_sum_lag1 = lag(rainfall_cm_week_sum, n = 1)) %>% 
+  select(rainfall_cm_week_sum_lag1)
+
+weekly_avg_lag2 <- all_stations_weekly_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 2),
+                .names = "{.col}_lag2")) %>% 
+  select(contains("lag"))
+
+rainfall_lag2 <- rainfall_weekly_total %>% 
+  mutate(rainfall_cm_week_sum_lag2 = lag(rainfall_cm_week_sum, n = 2)) %>% 
+  select(rainfall_cm_week_sum_lag2)
+
+weekly_avg_lag4 <- all_stations_weekly_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 4),
+                .names = "{.col}_lag4")) %>% 
+  select(contains("lag"))
+
+rainfall_lag4 <- rainfall_weekly_total %>% 
+  mutate(rainfall_cm_week_sum_lag4 = lag(rainfall_cm_week_sum, n = 4)) %>% 
+  select(rainfall_cm_week_sum_lag4)
+
+weekly_avg_lag6 <- all_stations_weekly_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 6),
+                .names = "{.col}_lag6")) %>% 
+  select(contains("lag"))
+
+rainfall_lag6 <- rainfall_weekly_total %>% 
+  mutate(rainfall_cm_week_sum_lag6 = lag(rainfall_cm_week_sum, n = 6)) %>% 
+  select(rainfall_cm_week_sum_lag6)
+
+weekly_avg_lag8 <- all_stations_weekly_avg %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 8),
+                .names = "{.col}_lag8")) %>% 
+  select(contains("lag"))
+
+rainfall_lag8 <- rainfall_weekly_total %>% 
+  mutate(rainfall_cm_week_sum_lag8 = lag(rainfall_cm_week_sum, n = 8)) %>% 
+  select(rainfall_cm_week_sum_lag8)
+
+rainfall_weekly_total <- rainfall_weekly_total %>% select(rainfall_cm_week_sum)
+
+all_stations_weekly_avg <- bind_cols(all_stations_weekly_avg,weekly_avg_lag1,
+                              weekly_avg_lag2,weekly_avg_lag4,
+                              weekly_avg_lag6,weekly_avg_lag8,
+                              rainfall_weekly_total, rainfall_lag1,
+                              rainfall_lag2, rainfall_lag4,
+                              rainfall_lag6, rainfall_lag8)
+
+saveRDS(all_stations_weekly_avg,
+        here("data/processed/weather/all_stations_week_avg.rds"))
+```
+
+### visualize time series
+
+```{r}
+all_stations_avg %>% 
+  ggplot(aes(x = day, y = temp)) +
+  geom_col(stat = "identity") +
+  scale_x_date(date_breaks = "1 year")
+```
+
+## avg by week
+
+```{r}
+weekly_avg <- all_stations_avg %>%
+  mutate(week = yearweek(day)) %>% 
+  group_by(week) %>% 
+  summarize_if(is.numeric, mean)
+
+total_rain <- all_stations_avg %>% 
+  mutate(day = date(Timestamp)) %>% 
+  select(rainfall,Timestamp,day) %>% 
+  group_by(day) %>% 
+  summarize(rainfall_total = sum(rainfall)) %>% 
+  select(!day)
+
+temp_min <- all_stations_avg %>%
+  mutate(day = date(Timestamp)) %>% 
+  select(temp, Timestamp, day) %>%
+  group_by(day) %>% 
+  summarize_if(is.numeric, min) %>% 
+  rename(temp_min = temp) %>% 
+  select(!day)
+
+temp_max <- all_stations_avg %>%
+  mutate(day = date(Timestamp)) %>% 
+  select(temp, Timestamp, day) %>%
+  group_by(day) %>% 
+  summarize_if(is.numeric, max) %>% 
+  rename(temp_max = temp) %>% 
+  select(!day)
+
+data_all_metrics <- cbind(daily_avg,temp_min,temp_max,
+                              total_rain)
+
+data_7dma <- data_all_metrics %>% 
+  mutate(across(where(is.numeric),
+                ~ slider::slide_mean(
+                  .x, before = 6),
+                .names = "{.col}_7dma")) %>% 
+  select(day,contains("7dma"))
+
+data_lag1 <- data_all_metrics %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 6),
+                .names = "{.col}_lag1")) %>% 
+  select(day,contains("lag"))
+
+data_lag2 <- data_all_metrics %>% 
+  mutate(across(where(is.numeric),
+                ~ lag(.x, n = 13),
+                .names = "{.col}_lag2"),
+fill(across(where(is.numeric)), .direction = "down")) %>% 
+  select(day,contains("lag"))
+
+#Export RDS files for analysis
+
+saveRDS(weekly_avg, 
+        here("data/processed/weather/weekly_avg.rds"))
+
+saveRDS(data_all_metrics,
+        here("data/processed/weather_all_variables.rds"))
+
+saveRDS(data_7dma,
+        here("data/processed/weather_all_variables_7dma.rds"))
+
+saveRDS(data_lag1,
+        here("data/processed/weather_all_variables_lag1W.rds"))
+
+saveRDS(data_lag2,
+        here("data/processed/weather_all_variables_lag2W.rds"))
+```
+
+## Deciles
+
+```{r}
+all_metric_deciles <- data_all_metrics %>%
+    mutate(across(where(is.numeric), 
+                  ~ ntile(., 10), 
+                  .names = "decile_{.col}")) %>% 
+  mutate(across(starts_with("decile_"), as.factor))
+
+all_7dma_deciles <- data_7dma %>%
+    mutate(across(where(is.numeric), 
+                  ~ ntile(., 10), 
+                  .names = "decile_{.col}")) %>% 
+  mutate(across(starts_with("decile_"), as.factor))
+
+all_lag1_deciles <- data_lag1 %>%
+    mutate(across(where(is.numeric), 
+                  ~ ntile(., 10), 
+                  .names = "decile_{.col}")) %>% 
+  mutate(across(starts_with("decile_"), as.factor))
+
+all_lag2_deciles <- data_lag2 %>%
+    mutate(across(where(is.numeric), 
+                  ~ ntile(., 10), 
+                  .names = "decile_{.col}")) %>% 
+  mutate(across(starts_with("decile_"), as.factor))
+
+saveRDS(all_metric_deciles,
+        here("data/processed/weather_all_variables_deciles.rds"))
+
+saveRDS(all_7dma_deciles,
+        here("data/processed/weather_7dma_variables_deciles.rds"))
+
+saveRDS(all_lag1_deciles,
+        here("data/processed/weather_lag1_variables_deciles.rds"))
+
+saveRDS(all_lag2_deciles,
+        here("data/processed/weather_lag2_variables_deciles.rds"))
+```
+
+## 90th % daily rainfall - group by week
+
+```{r}
+all_stations_day_avg %>% 
+  ggplot(aes(x = day, y = rainfall)) +
+  geom_point()
+
+#calculate deciles
+deciles <- quantile(all_stations_day_avg$rainfall, 
+                    probs = seq(0, 1, by = 0.1))
+
+deciles
+
+# Create a binary indicator for >= 90% (decile 9)
+rainfall_90th <- all_stations_day_avg %>%
+    mutate(rainfall_90th = ifelse(rainfall >= deciles[10], 1, 0))  
+    # deciles[10] is the 90th percentile
+
+# Group by week and check for 90th percentile event
+rainfall_90th_week <- rainfall_90th %>%
+    mutate(week = yearweek(day)) %>%  # Get the week number
+    group_by(week) %>%
+    summarise(rainfall_90th = sum(rainfall_90th) > 0, .groups = 'drop') %>% 
+    mutate(rainfall_90th_lag1 = lag(rainfall_90th, n = 1),
+           rainfall_90th_lag2 = lag(rainfall_90th, n = 2),
+           rainfall_90th_lag3 = lag(rainfall_90th, n = 3))
+
+saveRDS(rainfall_90th_week, 
+        here("data/processed/weather/rainfall_90th_week.rds"))
+```
+
+## Rainfall 8-week quartiles
+
+```{r}
+rainfall_8wk_sum <- all_stations_day_avg %>% 
+  mutate(week = yearweek(day)) %>% 
+  group_by(week) %>% 
+  summarize(rainfall_week = sum(rainfall)) %>% 
+  mutate(rainfall_8wk = rainfall_week + lag(rainfall_week, 1) + 
+                          lag(rainfall_week, 2) + 
+                          lag(rainfall_week, 3) +
+                          lag(rainfall_week, 4) +
+                          lag(rainfall_week, 5) +
+                          lag(rainfall_week, 6) +
+                          lag(rainfall_week, 7)) %>% 
+  drop_na(rainfall_8wk)
+
+tertiles <- quantile(rainfall_8wk_sum$rainfall_8wk,
+                     probs = seq(0,1, by = 0.33))
+
+tertiles
+
+# Create a categorical indicator for tertiles
+rain_condition_8wk <- rainfall_8wk_sum %>%
+    mutate(condition = ifelse(rainfall_8wk >= tertiles[3], 
+                              "wet", rainfall_8wk))  %>% 
+    mutate(condition = ifelse(rainfall_8wk >= tertiles[2] &
+                                rainfall_8wk < tertiles[3], 
+                              "moderate", condition)) %>% 
+  mutate(condition = ifelse(rainfall_8wk < tertiles[2], 
+                              "dry", condition))
+
+saveRDS(rain_condition_8wk, 
+        here("data/processed/weather/rain_condition_8wk.rds"))
+```

@@ -1,0 +1,77 @@
+---
+title: "Clinical data cleaning"
+author: "Leah Lariscy"
+date: "2025-10-13"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+```
+
+# Load data
+
+```{r}
+BEAM <- read_csv(here("data/raw/clinical/BEAM_Report_Data_20250307.csv"))
+
+NORS <- read_csv(here("data/raw/clinical/NORS_20251013.csv"))
+```
+
+# Clean
+
+## Filter
+
+```{r}
+GA_Noro <- NORS %>% filter(State == "Georgia",
+                Year >= 2021,
+                grepl('Norovirus', Etiology))
+
+GA_Salmonella <- BEAM %>% filter(State == "GA",
+                Year >= 2021,
+                grepl('Salmonella', Pathogen))
+
+GA_Campy <- BEAM %>% filter(State == "GA",
+                Year >= 2021,
+                grepl('Campylobacter', Pathogen),
+                grepl('jejuni', `Serotype/Species`))
+```
+
+## Wrangle
+
+```{r}
+GA_Noro$date <- as.Date(paste(GA_Noro$Year, GA_Noro$Month, 1, sep = "-"),
+                        format = "%Y-%m-%d")
+GA_Noro <- GA_Noro %>% 
+  select(c(date,State,`Primary Mode`,Etiology,Setting,Illnesses))
+
+
+GA_Salmonella$date <- as.Date(
+  paste(GA_Salmonella$Year, GA_Salmonella$Month, 1, sep = "-"),
+                        format = "%Y-%m-%d")
+
+GA_Salmonella <- GA_Salmonella %>% 
+  select(c(date,State,Source,Pathogen,`Serotype/Species`,
+           `Number of isolates`))
+
+
+GA_Campy$date <- as.Date(paste(GA_Campy$Year, GA_Campy$Month, 1, sep = "-"),
+                        format = "%Y-%m-%d") 
+
+GA_Campy <- GA_Campy %>% 
+  select(c(date,State,Source,Pathogen,`Serotype/Species`,
+           `Number of isolates`))
+```
+
+# Export
+
+```{r}
+write_rds(GA_Noro, here("data/processed/clinical/noro_outbreaks.rds"))
+
+write_rds(GA_Salmonella, here(
+  "data/processed/clinical/salmonella_cases.rds"))
+
+write_rds(GA_Campy, here("data/processed/clinical/campy_cases.rds"))
+```

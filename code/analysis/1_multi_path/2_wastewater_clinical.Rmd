@@ -1,0 +1,597 @@
+---
+title: "Wastewater & clinical analysis"
+author: "Leah Lariscy"
+date: "2026-02-12"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+library(feasts)
+library(tsibble)
+```
+
+# Load data
+
+```{r}
+#wastewater
+copies_L <- readRDS(here("data/processed/wastewater/non_norm.rds")) %>% 
+  mutate(year_month = yearmonth(collection_date))
+
+flow_norm <- readRDS(here("data/processed/wastewater/flow_norm.rds")) %>% 
+  mutate(year_month = yearmonth(collection_date))
+         
+pmmov_norm <- readRDS(here("data/processed/wastewater/pmmov_norm.rds")) %>% 
+  mutate(year_month = yearmonth(collection_date))
+
+#pmmov data
+pmmov_copies <- readRDS(
+  here("data/processed/wastewater/pmmov_copy_L.rds")) %>% 
+  mutate(year_month = yearmonth(collection_date))
+
+#clinical
+noro <- read_rds(
+  here("data/processed/clinical/noro_outbreaks.rds")) %>% 
+  mutate(year_month = yearmonth(date),
+         outbreak = ifelse(is.na(date), "no", "yes"),
+         Illnesses = ifelse(is.na(Illnesses), 0, Illnesses)) %>% 
+  rename(cases = Illnesses)
+
+salmonella <- read_rds(
+  here("data/processed/clinical/salmonella_cases.rds")) %>% 
+  mutate(year_month = yearmonth(date)) %>% 
+  group_by(year_month) %>% 
+  summarize(cases = sum(`Number of isolates`))
+
+campy <- read_rds(
+  here("data/processed/clinical/campy_cases.rds")) %>% 
+  mutate(year_month = yearmonth(date)) %>% 
+  group_by(year_month) %>% 
+  summarize(cases = sum(`Number of isolates`))
+```
+
+```{r}
+ev <- copies_L %>% 
+  filter(Target == "ev")
+```
+
+## Combine ww and clinical
+
+```{r}
+#norovirus copies/L
+noro_ww_copies <- copies_L %>% 
+  filter(Target == "nov")
+
+ww_clinical_noro_copies <- left_join(noro_ww_copies, noro,
+                                      by = "year_month")
+
+#flow normalized
+noro_ww_flow <- flow_norm %>% 
+  filter(Target == "nov")
+
+ww_clinical_noro_flow <- left_join(noro_ww_flow, noro,
+                                      by = "year_month")
+
+#pmmov normalized
+noro_ww_pmmov <- pmmov_norm %>% 
+  filter(Target == "nov")
+
+ww_clinical_noro_pmmov <- left_join(noro_ww_pmmov, noro,
+                                      by = "year_month")
+
+#pmmov copies
+pmmov_copies_noro <- left_join(pmmov_copies, noro)
+```
+
+```{r}
+#salmonella
+inva_ww_copies <- copies_L %>% 
+  filter(Target == "inva")
+
+ww_clinical_inva_copies <- left_join(inva_ww_copies, salmonella,
+                                      by = "year_month")
+
+#flow normalized
+inva_ww_flow <- flow_norm %>% 
+  filter(Target == "inva")
+
+ww_clinical_inva_flow <- left_join(inva_ww_flow, salmonella,
+                                      by = "year_month")
+
+#pmmov normalized
+inva_ww_pmmov <- pmmov_norm %>% 
+  filter(Target == "inva")
+
+ww_clinical_inva_pmmov <- left_join(inva_ww_pmmov, salmonella,
+                                      by = "year_month")
+
+#pmmov copies
+pmmov_copies_inva <- left_join(pmmov_copies, salmonella)
+```
+
+```{r}
+#campylobacter
+hipo_ww_copies <- copies_L %>% 
+  filter(Target == "hipo")
+
+ww_clinical_hipo_copies <- left_join(hipo_ww_copies, campy, 
+                                      by = "year_month") %>% 
+  mutate(cases = ifelse(is.na(cases), 0, cases))
+
+#flow normalized
+hipo_ww_flow <- flow_norm %>% 
+  filter(Target == "hipo")
+
+ww_clinical_hipo_flow <- left_join(hipo_ww_flow, campy,
+                                      by = "year_month")
+
+#pmmov normalized
+hipo_ww_pmmov <- pmmov_norm %>% 
+  filter(Target == "hipo")
+
+ww_clinical_hipo_pmmov <- left_join(hipo_ww_pmmov, campy,
+                                      by = "year_month")
+
+#pmmov copies
+pmmov_copies_hipo <- left_join(pmmov_copies, campy)
+```
+
+# Viz
+
+## Salmonella
+
+```{r}
+#salmonella
+
+#copies per L
+ww_clinical_inva_copies %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L)) %>%
+  #mutate(year_month = as.factor(year_month)) %>% 
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkgreen') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkgreen') +
+  ggthemes::theme_clean()
+
+#viral load/flow norm
+ww_clinical_inva_flow %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load)) %>%
+  #mutate(year_month = as.factor(year_month)) %>% 
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkgreen') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkgreen') +
+  ggthemes::theme_clean()
+
+#pmmov norm
+ww_clinical_inva_pmmov %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov)) %>%
+  #mutate(year_month = as.factor(year_month)) %>% 
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkgreen') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkgreen') +
+  ggthemes::theme_clean()
+
+#clinical cases
+ww_clinical_inva_copies %>% 
+group_by(year_month) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ggplot(aes(year_month, cases)) +
+  geom_bar(stat = 'identity', fill = 'darkgreen') +
+  ggthemes::theme_clean()
+```
+
+## Norovirus
+
+```{r}
+#norovirus
+
+#copies per L
+ww_clinical_noro_copies %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkblue') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkblue') +
+  ggthemes::theme_clean()
+
+#viral load/flow norm
+ww_clinical_noro_flow %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkblue') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkblue') +
+  ggthemes::theme_clean()
+
+#pmmov norm
+ww_clinical_noro_pmmov %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkblue') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkblue') +
+  ggthemes::theme_clean()
+
+#clinical cases
+ww_clinical_noro_copies %>% 
+group_by(year_month) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ggplot(aes(year_month, cases)) +
+  geom_bar(stat = 'identity', fill = 'darkblue') +
+  ggthemes::theme_clean()
+```
+
+```{r}
+noro_ww_pmmov_select <- noro_ww_pmmov %>% 
+  select(collection_date, copies_per_1Mpmmov)
+
+noro_ww_pmmov_incidence <- incidence(dates = 
+                                     noro_ww_pmmov_select$collection_date,
+                                     interval = "week") 
+
+estimate_peak(x = noro_ww_pmmov_incidence, n = 100)
+```
+
+## Campylobacter
+
+```{r}
+#campylobacter
+
+#copies per L
+ww_clinical_hipo_copies %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean()
+
+#viral load/flow norm
+ww_clinical_hipo_flow %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean()
+
+#pmmov norm
+ww_clinical_hipo_pmmov %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean()
+
+#clinical cases
+ww_clinical_hipo_copies %>% 
+group_by(year_month) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ggplot(aes(year_month, cases)) +
+  geom_bar(stat = 'identity', fill = 'darkred') +
+  ggthemes::theme_clean()
+```
+
+## EV
+
+```{r}
+#enterovirus
+
+#copies per L
+copies_L %>% 
+  filter(Target == "ev") %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10()
+
+#viral load/flow norm
+flow_norm %>% 
+  filter(Target == "ev") %>%
+group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10() +
+  geom_hline(yintercept = 1e+30, alpha = 0)
+  
+
+#pmmov norm
+pmmov_norm %>% 
+  filter(Target == "ev") %>%
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10() +
+  geom_hline(yintercept = 1e+10, alpha = 0)
+```
+
+## CV
+
+```{r}
+#coxsackievirus
+
+#copies per L
+copies_L %>% 
+  filter(Target == "cv") %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10()
+
+#viral load/flow norm
+flow_norm %>% 
+  filter(Target == "cv") %>%
+group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10()
+
+#pmmov norm
+pmmov_norm %>% 
+  filter(Target == "cv") %>%
+group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean() +
+  scale_y_log10()
+```
+
+## PMMoV
+
+```{r}
+#pmmov copies
+pmmov_copies %>% 
+group_by(year_month) %>% 
+  summarize(total_copies = sum(pmmov_copy_num_L_avg),
+            avg_copies = mean(pmmov_copy_num_L_avg)) %>%
+  ggplot() +
+  geom_bar(aes(year_month,total_copies), stat = "identity",
+           alpha = .4, fill = 'darkred') +
+  geom_line(aes(year_month, avg_copies), 
+            size = 2, color = 'darkred') +
+  ggthemes::theme_clean()
+```
+
+# Stats
+
+## Kendall's rank
+
+```{r}
+#salmonella 
+
+#pmmov normalized
+ww_clinical_inva_pmmov %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) %>% 
+  cor(method = "kendall")
+
+#flow normalized
+ww_clinical_inva_flow %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) %>% 
+  cor(method = "kendall")
+
+#copies per L
+ww_clinical_inva_copies %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) %>% 
+  cor(method = "kendall")
+
+#pmmov copies
+pmmov_copies_inva %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(pmmov_copy_num_L_avg),
+            avg_copies = mean(pmmov_copy_num_L_avg),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) %>% 
+  cor(method = "kendall")
+```
+
+```{r}
+#norovirus
+
+#pmmov normalized
+ww_clinical_noro_pmmov_sum <- ww_clinical_noro_pmmov %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+ww_cliniacl_noro_pmmov_cor <- as.data.frame(
+  correlation(data = ww_clinical_noro_pmmov_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#flow normalized 
+ww_clinical_noro_flow_sum <- ww_clinical_noro_flow %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+ww_cliniacl_noro_flow_cor <- as.data.frame(
+  correlation(data = ww_clinical_noro_flow_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#copies per L
+ww_clinical_noro_copies_sum <- ww_clinical_noro_copies %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases)
+
+ww_cliniacl_noro_copies_cor <- as.data.frame(
+  correlation(data = ww_clinical_noro_copies_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#pmmov copies
+pmmov_copies_noro_sum <- pmmov_copies_noro %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(pmmov_copy_num_L_avg),
+            avg_copies = mean(pmmov_copy_num_L_avg),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+pmmov_copies_noro_cor <- as.data.frame(
+  correlation(data = pmmov_copies_noro_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F))
+```
+
+```{r}
+#campylobacter
+
+#pmmov normalized
+ww_clinical_hipo_pmmov_sum <- ww_clinical_hipo_pmmov %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copies_per_1Mpmmov),
+            avg_copies = mean(copies_per_1Mpmmov),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases)
+
+ww_cliniacl_hipo_pmmov_cor <- as.data.frame(
+  correlation(data = ww_clinical_hipo_pmmov_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#flow normalized
+ww_clinical_hipo_flow_sum <- ww_clinical_hipo_flow %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(viral_load),
+            avg_copies = mean(viral_load),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+ww_cliniacl_hipo_flow_cor <- as.data.frame(
+  correlation(data = ww_clinical_hipo_flow_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#copies per L
+ww_clinical_hipo_copies_sum <- ww_clinical_hipo_copies %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(copy_num_L),
+            avg_copies = mean(copy_num_L),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+ww_cliniacl_hipo_copies_cor <- as.data.frame(
+  correlation(data = ww_clinical_hipo_copies_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F)) 
+
+#pmmov copies
+pmmov_copies_hipo_sum <- pmmov_copies_hipo %>% 
+  mutate(cases = if_else(is.na(cases),0,cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(total_copies = sum(pmmov_copy_num_L_avg),
+            avg_copies = mean(pmmov_copy_num_L_avg),
+            cases = mean(cases)) %>% 
+  select(total_copies,cases) 
+
+pmmov_copies_hipo_cor <- as.data.frame(
+  correlation(data = pmmov_copies_noro_sum,
+                          method = "kendall", 
+                          ci = 0.95,
+                          redundant = F))
+```

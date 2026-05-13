@@ -1,0 +1,348 @@
+---
+title: "Wastewater mutations"
+author: "Leah Lariscy"
+date: "2026-01-07"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(here)
+library(tidyverse)
+library(ggpubr)
+library(slider)
+```
+
+# Load data
+
+```{r}
+clean_data <- readRDS(
+  here("data/processed/all_enterics_pmmov_norm.rds")) %>% 
+  #calculate enteric copies per 1 billion copies of pmmov
+  mutate(copies_per_1Mpmmov = (copies_per_pmmov)*1e6)
+
+wwtp_data <- read_csv(
+  here("data/raw/wastewater/WWTP_data_UPDATED.csv")) %>% 
+  filter(wrf == "MI") %>% 
+  select(collection_date=date, influent_flow_mg) %>% 
+  mutate(collection_date = as.character(collection_date),
+         influent_flow_mg = as.numeric(influent_flow_mg),
+         #change Jan 17 2024 to Jan 18 to match enteric data
+         collection_date = as.Date(if_else(collection_date == "2024-01-17",
+                                   "2024-01-18", collection_date)))
+```
+
+# Quick viz
+
+```{r}
+clean_data %>% 
+  ggplot(aes(Target,log10(copies_per_1Mpmmov))) +
+  geom_boxplot(outliers = F)
+
+clean_data %>% 
+  ggplot(aes(collection_date,log10(copies_per_1Mpmmov),
+             color = Target)) +
+  geom_line(size = .7) +
+  geom_point(aes(alpha = nondetect)) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(1,.1)) +
+  facet_wrap(~Target, nrow = 5)
+  
+clean_data %>% 
+  ggplot(aes(collection_date,log10(copy_num_L),
+             color = Target)) +
+  geom_line(size = .7) +
+  geom_point(aes(alpha = nondetect)) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(1,.1)) +
+  facet_wrap(~Target, nrow = 5)
+
+clean_data %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(copies_per_1Mpmmov = log10(mean(copies_per_1Mpmmov))) %>% 
+  ggplot(aes(x=copies_per_1Mpmmov)) +
+  geom_histogram() +
+  facet_wrap(~Target)
+```
+
+# Mutations
+
+## Categorical variables
+
+### Detection frequency
+
+```{r}
+detection_freq <- clean_data %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(n = n(),
+            n_miss = sum(is.na(Cq)),
+            n_pos = as.double(n-n_miss),
+            pos_rate = round(n_pos/n, digits = 2)) %>% 
+  mutate(detect = if_else(pos_rate > 0, "yes", "no")) %>% 
+  ungroup()
+```
+
+## Continuous variables
+
+### PMMoV normalized
+
+```{r}
+labels <- c("cv" = "Coxsackievirus","ev" = "Enterovirus",
+            "hipo" = "Campylobacter","inva" = "Salmonella",
+            "nov" = "Norovirus") 
+
+#average and combine pmmov norm with detection frequency
+pmmov_norm_avg <- clean_data %>% 
+  group_by(Target,collection_date) %>% 
+  summarize(copies_per_1Mpmmov = mean(copies_per_1Mpmmov)) %>% 
+  ungroup()
+
+pmmov_norm_df <- full_join(detection_freq,pmmov_norm_avg)
+
+#already calculated 
+pmmov_norm_df_fig <- pmmov_norm_df %>% 
+  group_by(Target) %>% 
+  mutate(avg_copies_per_1Mpmmov = slider::slide_mean(copies_per_1Mpmmov,
+                                             before = 1,
+                                             after = 0)) %>% 
+  ggplot(aes(collection_date,log10(avg_copies_per_1Mpmmov),
+             color = Target)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(aes(alpha = detect), size = 1) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(.1,1)) +
+  facet_wrap(~Target, nrow = 5, labeller = labeller(Target= labels)) +
+  ggtitle("PMMoV-normalized") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  ylab("Log10 copies per million PMMoV")
+```
+
+### WW flow normalized
+
+```{r}
+#normalize copies per L by wastewater flow volume (aka viral load)
+flow_norm <- left_join(clean_data,wwtp_data) %>% 
+  #convert millions of gallons to liters
+  mutate(influent_flow_L = influent_flow_mg*1000000*3.785,
+         viral_load = copy_num_L*influent_flow_L,
+         log10_viral_load = log10(viral_load))
+
+#average and combine flow norm with detection frequency
+flow_norm_avg <- flow_norm %>% 
+  group_by(Target,collection_date) %>% 
+  summarize(viral_load = mean(viral_load)) %>% 
+  ungroup()
+
+flow_norm_df <- full_join(detection_freq,flow_norm_avg)
+
+flow_norm_df_fig <- flow_norm_df %>% 
+  group_by(Target) %>% 
+  mutate(avg_viral_load = slider::slide_mean(viral_load,
+                                             before = 0,
+                                             after = 0)) %>% 
+  ggplot(aes(collection_date,log10(avg_viral_load),
+             color = Target)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(aes(alpha = detect), size = 1) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(.1,1)) +
+  facet_wrap(~Target, nrow = 5, labeller = labeller(Target= labels)) +
+  ggtitle("Flow-normalized") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank()) +
+  ylab("Log10 copies per day")
+
+flow_norm_df_fig
+```
+
+### Non-normalized (copies/L)
+
+```{r}
+#average and combine non-norm with detection frequency
+non_norm_avg <- clean_data %>% 
+  group_by(Target,collection_date) %>% 
+  summarize(copy_num_L = mean(copy_num_L)) %>% 
+  ungroup()
+
+non_norm_df <- full_join(detection_freq,non_norm_avg)
+
+#already calculated 
+non_norm_df_fig <- non_norm_df %>% 
+  group_by(Target) %>% 
+  mutate(avg_copy_num_L = slider::slide_mean(copy_num_L,
+                                             before = 1,
+                                             after = 0)) %>% 
+  ggplot(aes(collection_date,log10(avg_copy_num_L),
+             color = Target)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(aes(alpha = )) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(.1,1)) +
+  facet_wrap(~Target, nrow = 5) +
+  ggtitle("Copies per liter") +
+  theme(legend.position = "none")
+
+non_norm_df_fig
+```
+
+### Combine figures
+
+```{r}
+ggpubr::ggarrange(#non_norm_df_fig,
+          flow_norm_df_fig,
+          pmmov_norm_df_fig,
+          ncol = 2)
+
+ggsave(here(
+"figures/exploratory/wastewater/timeseries/flow_pmmov_norm_all_pathogens.tiff"), width = 10, height = 7)
+```
+
+## Categorical variables
+
+### Pmmov-norm anomalies + DF
+
+```{r}
+#calculate anomalies above/below the average concentration
+pos_threshold <- 2 #z-score threshold
+neg_threshold <- -2
+
+anomalies_pmmov_norm <- pmmov_norm_df %>% 
+  filter(detect == "yes") %>% 
+  group_by(Target) %>% 
+  mutate(log10_copies_per_1Mpmmov = log10(copies_per_1Mpmmov),
+    mean = mean(log10_copies_per_1Mpmmov),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(.x, na.rm = TRUE), 
+                                    #.before = (w-1), .after = 0),
+         sd = sd(log10_copies_per_1Mpmmov),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(
+           #abs(.x - median(.x, na.rm = TRUE)), na.rm = TRUE),
+           #.before = (w-1), .after = 0),
+         z = (log10_copies_per_1Mpmmov - mean) / sd,
+         anomaly = if_else(z >= pos_threshold | z <= neg_threshold, 
+                           TRUE, FALSE),
+         anomaly_type = if_else(z >= pos_threshold, "HIGH", "NONE"),
+         anomaly_type = if_else(z <= neg_threshold, "LOW", anomaly_type))
+
+anomalies_pmmov_norm <- full_join(anomalies_pmmov_norm, pmmov_norm_df) %>% 
+  mutate(anomaly_type = if_else(is.na(anomaly_type),"NONE",anomaly_type))
+
+anomalies_pmmov_norm_fig <- anomalies_pmmov_norm %>% 
+  ggplot(aes(collection_date,log10(copies_per_1Mpmmov))) +
+  geom_line(size = 1, alpha = .5) +
+  geom_point(aes(color = anomaly_type, alpha = detect), size = 3) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = c("red","blue", "black")) +
+  scale_alpha_manual(values = c(.2,1)) +
+  facet_wrap(~Target, nrow = 5) +
+  ggtitle("PMMoV-normalized copies") +
+  theme(legend.position = "none")
+```
+
+### Flow-norm anomalies + DF
+
+```{r}
+#calculate anomalies above/below the average concentration
+pos_threshold <- 2 #z-score threshold
+neg_threshold <- -2
+
+anomalies_flow_norm <- flow_norm_df %>% 
+  filter(detect == "yes") %>% 
+  group_by(Target) %>% 
+  mutate(log10_viral_load = log10(viral_load),
+    mean = mean(log10_viral_load),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(.x, na.rm = TRUE), 
+                                    #.before = (w-1), .after = 0),
+         sd = sd(log10_viral_load),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(
+           #abs(.x - median(.x, na.rm = TRUE)), na.rm = TRUE),
+           #.before = (w-1), .after = 0),
+         z = (log10_viral_load - mean) / sd,
+         anomaly = if_else(z >= pos_threshold | z <= neg_threshold, 
+                           TRUE, FALSE),
+         anomaly_type = if_else(z >= pos_threshold, "HIGH", "NONE"),
+         anomaly_type = if_else(z <= neg_threshold, "LOW", anomaly_type))
+
+anomalies_flow_norm <- full_join(anomalies_flow_norm, flow_norm_df) %>% 
+  mutate(anomaly_type = if_else(is.na(anomaly_type),"NONE",anomaly_type))
+
+anomalies_flow_norm_fig <- anomalies_flow_norm %>% 
+  ggplot(aes(collection_date,log10(viral_load))) +
+  geom_line(size = 1, alpha = .5) +
+  geom_point(aes(color = anomaly_type, alpha = detect), size = 3) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = c("red","black")) +
+  scale_alpha_manual(values = c(.2,1)) +
+  facet_wrap(~Target, nrow = 5) +
+  ggtitle("Flow-normalized copies") +
+  theme(legend.position = "none")
+```
+
+### Non-normalized (copies/L)
+
+```{r}
+#calculate anomalies above/below the average concentration
+pos_threshold <- 2 #z-score threshold
+neg_threshold <- -2
+
+anomalies_non_norm <- non_norm_df %>% 
+  filter(detect == "yes") %>% 
+  group_by(Target) %>% 
+  mutate(log10_copy_num_L = log10(copy_num_L),
+    mean = mean(log10_copy_num_L),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(.x, na.rm = TRUE), 
+                                    #.before = (w-1), .after = 0),
+         sd = sd(log10_copy_num_L),
+           #slider::slide_dbl(copies_per_1Bpmmov, ~ median(
+           #abs(.x - median(.x, na.rm = TRUE)), na.rm = TRUE),
+           #.before = (w-1), .after = 0),
+         z = (log10_copy_num_L - mean) / sd,
+         anomaly = if_else(z >= pos_threshold | z <= neg_threshold, 
+                           TRUE, FALSE),
+         anomaly_type = if_else(z >= pos_threshold, "HIGH", "NONE"),
+         anomaly_type = if_else(z <= neg_threshold, "LOW", anomaly_type))
+
+anomalies_non_norm <- full_join(anomalies_non_norm, non_norm_df) %>% 
+  mutate(anomaly_type = if_else(is.na(anomaly_type),"NONE",anomaly_type))
+
+anomalies_non_norm_fig <- anomalies_non_norm %>% 
+  ggplot(aes(collection_date,log10(copy_num_L))) +
+  geom_line(size = 1, alpha = .5) +
+  geom_point(aes(color = anomaly_type, alpha = detect), size = 3) +
+  ggthemes::theme_clean() +
+  scale_color_manual(values = c("red","black")) +
+  scale_alpha_manual(values = c(.2,1)) +
+  facet_wrap(~Target, nrow = 5) +
+  ggtitle("Copies per liter") +
+  theme(legend.position = "none")
+```
+
+### Combine figures
+
+```{r}
+ggpubr::ggarrange(anomalies_non_norm_fig,
+          anomalies_flow_norm_fig,
+          anomalies_pmmov_norm_fig,
+          ncol = 3)
+
+ggsave(here(
+            "figures/exploratory/wastewater/timeseries/flow_pmmov_norm_all_pathogen_anomalies.tiff"), width = 18, height = 9)
+```
+
+# Export RDS files
+
+```{r}
+saveRDS(anomalies_non_norm, here("data/processed/wastewater/anomalies_non_norm.rds"))
+saveRDS(anomalies_flow_norm, here("data/processed/wastewater/anomalies_flow_norm.rds"))
+saveRDS(anomalies_pmmov_norm, here("data/processed/wastewater/anomalies_pmmov_norm.rds"))
+
+saveRDS(non_norm_df, here("data/processed/wastewater/non_norm.rds"))
+saveRDS(flow_norm_df, here("data/processed/wastewater/flow_norm.rds"))
+saveRDS(pmmov_norm_df, here("data/processed/wastewater/pmmov_norm.rds"))
+```

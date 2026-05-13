@@ -1,0 +1,1528 @@
+---
+title: "Wastewater analysis"
+author: "Leah Lariscy"
+date: "2026-02-11"
+output: html_document
+---
+
+# Load packages
+
+```{r}
+library(tidyverse)
+library(here)
+library(stats)
+library(tsibble)
+library(ggpubr)
+```
+
+# Load data
+
+```{r}
+copies_L_anomalies <- readRDS(here(
+  "data/processed/wastewater/anomalies_non_norm.rds"))
+
+flow_norm_anomalies <- readRDS(here(
+  "data/processed/wastewater/anomalies_flow_norm.rds"))
+
+pmmov_norm_anomalies <- readRDS(here(
+  "data/processed/wastewater/anomalies_pmmov_norm.rds"))
+
+copies_L <- readRDS(here("data/processed/wastewater/non_norm.rds"))
+
+flow_norm <- readRDS(here("data/processed/wastewater/flow_norm.rds"))
+         
+pmmov_norm <- readRDS(here("data/processed/wastewater/pmmov_norm.rds"))
+
+clean_data <- readRDS(
+  here("data/processed/all_enterics_pmmov_norm.rds")) %>% 
+  #calculate enteric copies per 1 billion copies of pmmov
+  mutate(copies_per_1Mpmmov = (copies_per_pmmov)*1e6)
+
+pmmov <- readRDS(here("data/processed/all_targets_avg.rds")) %>% 
+  filter(Target == "pmmov")
+
+wwtp_data <- read_csv(
+  here("data/raw/wastewater/WWTP_data_UPDATED.csv")) %>% 
+  filter(wrf == "MI") %>% 
+  select(collection_date=date, influent_flow_mg) %>% 
+  mutate(collection_date = as.character(collection_date),
+         influent_flow_mg = as.numeric(influent_flow_mg),
+         #change Jan 17 2024 to Jan 18 to match enteric data
+         collection_date = as.Date(if_else(collection_date == "2024-01-17",
+                                   "2024-01-18", collection_date)))
+
+students <- read_csv(here("data/raw/sociological/holidays.csv")) %>% 
+  select(collection_date=Date, in_session)
+
+students_month <- read_csv(here("data/raw/sociological/holidays_month.csv")) %>% 
+  select(collection_date=Date, in_session) %>% 
+  mutate(year_month = yearmonth(collection_date))
+
+noro <- read_rds(
+  here("data/processed/clinical/noro_outbreaks.rds")) %>% 
+  mutate(year_month = yearmonth(date),
+         outbreak = ifelse(is.na(date), "no", "yes"),
+         Illnesses = ifelse(is.na(Illnesses), 0, Illnesses)) %>% 
+  rename(cases = Illnesses)
+
+salmonella <- read_rds(
+  here("data/processed/clinical/salmonella_cases.rds")) %>% 
+  mutate(year_month = yearmonth(date)) %>% 
+  group_by(year_month) %>% 
+  summarize(cases = sum(`Number of isolates`))
+```
+
+## Summarize
+
+```{r}
+#normalize copies per L by wastewater flow volume (aka viral load)
+norm_data <- left_join(clean_data,wwtp_data) %>% 
+  #convert millions of gallons to liters
+  mutate(influent_flow_L = influent_flow_mg*1000000*3.785,
+         viral_load = copy_num_L*influent_flow_L) %>% 
+  group_by(collection_date,Target) %>% 
+  summarize(detected = any(nondetect == "detect"),
+            overLOD = any(nondetect == "detect" & cq_lod == "detectable"),
+            viral_load = mean(viral_load),
+            copies_per_1Mpmmov = mean(copies_per_1Mpmmov)) %>% 
+  mutate(week = tsibble::yearweek(collection_date),
+         week_num = week(collection_date)) %>% 
+  mutate(season = ifelse(week_num >= 11 & week_num < 25, 
+                         1, week_num),
+         season = ifelse(week_num >= 11 & week_num < 25, 
+                         1, week_num),
+         season = ifelse(week_num >= 25 & week_num < 38, 
+                         2, season),
+         season = ifelse(week_num >= 38 & week_num < 51, 
+                         3, season), 
+         season = ifelse(week_num >= 51 | week_num < 11, 
+                         4, season)) %>% 
+  mutate(season = as.factor(season),
+         month = as.factor(month(collection_date)),
+         year = as.factor(year(collection_date)),
+         yearnum = if_else(collection_date <= "2022-01-31",1,NA),
+         yearnum = if_else(collection_date <= "2023-01-31" &
+                                     collection_date >= "2022-02-01", 2, yearnum),
+         yearnum = if_else(collection_date >= "2023-02-01", 3, yearnum),
+         yearnum = as.factor(yearnum))
+```
+
+# Analyze
+
+## conc. boxplot by yearmonth
+
+```{r}
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "nov") %>% 
+  ggplot(aes(month, copies_per_1Mpmmov)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Norovirus")
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "ev") %>% 
+  ggplot(aes(month, copies_per_1Mpmmov)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Enterovirus")
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "inva") %>% 
+  ggplot(aes(month, copies_per_1Mpmmov)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Salmonella")
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "nov") %>% 
+  ggplot(aes(month, viral_load)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("Flow-norm Norovirus")
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "ev") %>% 
+  ggplot(aes(month, viral_load)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Enterovirus")
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>%
+  filter(Target == "inva") %>% 
+  ggplot(aes(month, viral_load)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Salmonella")
+```
+
+### KW
+
+```{r}
+#shapiro test
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "nov") %>% 
+  mutate(copies_per_1Mpmmov = as.numeric(copies_per_1Mpmmov)) %>% 
+  select(copies_per_1Mpmmov) %>% 
+  shapiro.test()
+```
+
+```{r}
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "nov") %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "nov") %>% 
+kruskal.test(viral_load ~ month)
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "ev") %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "ev") %>% 
+kruskal.test(viral_load ~ month)
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "inva") %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data %>% 
+  mutate(month = as.factor(yearmonth(collection_date))) %>% 
+  filter(Target == "inva") %>% 
+kruskal.test(viral_load ~ month)
+```
+
+## total detection freq.
+
+```{r}
+labels <- c("cv" = "Coxsackievirus","ev" = "Enterovirus",
+            "hipo" = "Campylobacter","inva" = "Salmonella",
+            "nov" = "Norovirus") 
+
+pmmov_norm %>% 
+  ggplot(aes(x=Target,fill=detected)) +
+geom_bar(position = "stack") +
+  scale_fill_manual(values = c("TRUE" = "#349E4A", "FALSE" = "gray20")) +
+  ggthemes::theme_clean() +
+  labs(y = "Count", fill = "Detection") +
+  scale_x_discrete(labels = labels) +
+  theme(axis.title.x = element_blank())
+
+detect_data <- norm_data %>% 
+  mutate(true_detect = 
+           if_else(detected == "TRUE" & overLOD == "TRUE",
+                   "Detected", "NA"),
+         true_detect =
+           if_else(detected == "TRUE" & overLOD == "FALSE",
+                   "Nondetect w/ Cq", true_detect),
+         true_detect =
+           if_else(detected == "FALSE" & overLOD == "FALSE",
+                   "Nondetect", true_detect),
+         true_detect = factor(true_detect, 
+                              c("Nondetect", "Nondetect w/ Cq", "Detected")))
+
+detect_data %>% 
+  ggplot(aes(x=Target,fill=true_detect)) +
+  geom_bar(position = "stack") +
+  scale_fill_brewer(palette = "Dark2") +
+  ggthemes::theme_clean() +
+  labs(y = "Count", fill = "Detection") +
+  scale_x_discrete(labels = labels) +
+  theme(axis.title.x = element_blank()) 
+
+ggsave(here("figures/exploratory/wastewater/all_targets_detection2.tiff"),
+       width = 7, height = 4)
+```
+
+## conc. timeseries
+
+```{r}
+pmmov_norm_fig <- norm_data %>% 
+  filter(Target != "cv" & Target != "hipo") %>% 
+  ggplot(aes(collection_date,log10(copies_per_1Mpmmov),
+             color = Target)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(aes(alpha = overLOD), size = 1) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(.1,1)) +
+  facet_wrap(~Target, ncol = 3, labeller = labeller(Target= labels)) +
+  ggtitle("PMMoV-normalized wastewater") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank(),
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5),
+        strip.text = element_text(size = 12)) +
+  ylab("Log10 copies per 1M PMMoV")
+
+pmmov_norm_fig
+```
+
+```{r}
+flow_norm_fig <- norm_data %>% 
+  filter(Target != "cv" & Target != "hipo") %>% 
+  ggplot(aes(collection_date,log10(viral_load),
+             color = Target)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(aes(alpha = overLOD), size = 1) +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  scale_alpha_manual(values = c(.1,1)) +
+  facet_wrap(~Target, ncol = 3, labeller = labeller(Target= labels)) +
+  ggtitle("Flow-normalized wastewater") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank(),
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5),
+        strip.text = element_text(size = 12)) +
+  ylab("Log10 copies per day")
+
+flow_norm_fig
+```
+
+```{r}
+ggarrange(pmmov_norm_fig,
+          flow_norm_fig,
+          labels = "auto",
+          nrow = 2)
+
+ggsave(here("figures/exploratory/wastewater/timeseries/flow_pmmov_norm_all_pathogens.tiff"),
+       width = 10,
+       height = 4)
+```
+
+### summary stats
+
+```{r}
+#flow norm
+norm_data %>% 
+  filter(Target != "cv") %>% 
+  filter(Target != "hipo") %>% 
+  group_by(Target) %>% 
+  summarize(mean = mean(viral_load),
+            median = median(viral_load),
+            sd = sd(viral_load),
+            min = min(viral_load),
+            max = max(viral_load)) %>% 
+  mutate_if(is.numeric, scales::scientific_format(digits = 3))
+
+#pmmov norm
+norm_data %>% 
+  filter(Target != "cv") %>% 
+  filter(Target != "hipo") %>% 
+  group_by(Target) %>% 
+  summarize(mean = mean(copies_per_1Mpmmov),
+            median = median(copies_per_1Mpmmov),
+            sd = sd(copies_per_1Mpmmov),
+            min = min(copies_per_1Mpmmov),
+            max = max(copies_per_1Mpmmov)) %>% 
+  mutate_if(is.numeric, scales::scientific_format(digits = 3))
+```
+
+## conc. boxplot by year
+
+```{r}
+year_labels <- c("2021-2022","2022-2023","2023-2024")
+
+nov_data <- norm_data %>% 
+  filter(Target == "nov") 
+
+nov_pmmov_year_boxplot <- nov_data %>% 
+  ggplot(aes(yearnum, log10(copies_per_1Mpmmov), color = yearnum)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("PMMoV-norm Norovirus per year") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 6, label.x = .8) +
+  stat_compare_means(comparisons = list(c("1","2"),c("1","3"),c("2","3")),
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(nov_data$yearnum)),
+           y = 1.5,
+           label = table(nov_data$yearnum))
+
+nov_flow_year_boxplot <- norm_data %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(yearnum, log10(viral_load), color = yearnum)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("Flow-norm Norovirus per year") +
+  ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.x = .8, label.y = 13.7) +
+  stat_compare_means(comparisons = list(c("1","2"),c("1","3"),c("2","3")),
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(nov_data$yearnum)),
+           y = 10.4,
+           label = table(nov_data$yearnum))
+
+
+
+ev_data <- norm_data %>% 
+  filter(Target == "ev") 
+
+ev_pmmov_year_boxplot <- ev_data %>% 
+  ggplot(aes(yearnum, log10(copies_per_1Mpmmov), color = yearnum)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("PMMoV-norm Enterovirus per year") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 7.6, label.x = .8) +
+  stat_compare_means(comparisons = list(c("1","2"),c("1","3"),c("2","3")),
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(ev_data$yearnum)),
+           y = .8,
+           label = table(ev_data$yearnum))
+
+ev_flow_year_boxplot <- ev_data %>% 
+  ggplot(aes(yearnum, log10(viral_load), color = yearnum)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("Flow-norm Enterovirus per year") +
+  ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 10.65, label.x = .8) +
+  stat_compare_means(comparisons = list(c("1","2"),c("1","3"),c("2","3")),
+                     label = "p.signif",
+                     label.y = c(10.2,10.3,10.4),
+                     tip.length = 0.01) +
+  annotate("text",
+           x = 1:length(table(ev_data$yearnum)),
+           y = 9.9,
+           label = table(ev_data$yearnum))
+
+inva_data <- norm_data %>% 
+  filter(Target == "inva") 
+
+inva_pmmov_year_boxplot <- norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(yearnum, log10(copies_per_1Mpmmov), color = yearnum)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("PMMoV-norm Salmonella per year") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 3.7, label.x = .8) +
+  stat_compare_means(comparisons = list(c("1","2"),c("1","3"),c("2","3")),
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(inva_data$yearnum)),
+           y = 0.5,
+           label = table(inva_data$yearnum))
+
+inva_flow_year_boxplot <- norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(yearnum, log10(viral_load), color = yearnum)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("Flow-norm Salmonella per year") +
+  ylab("Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.x = .8, label.y = 10.7) +
+  annotate("text",
+           x = 1:length(table(inva_data$yearnum)),
+           y = 9.8,
+           label = table(inva_data$yearnum))
+```
+
+### KW
+
+```{r}
+norm_data %>% 
+  filter(Target == "nov") %>% 
+kruskal.test(copies_per_1Mpmmov ~ yearnum)
+
+norm_data %>% 
+  filter(Target == "nov") %>% 
+kruskal.test(viral_load ~ yearnum)
+
+norm_data %>% 
+  filter(Target == "ev") %>% 
+kruskal.test(copies_per_1Mpmmov ~ yearnum)
+
+norm_data %>% 
+  filter(Target == "ev") %>% 
+kruskal.test(viral_load ~ yearnum)
+
+norm_data %>% 
+  filter(Target == "inva") %>% 
+kruskal.test(copies_per_1Mpmmov ~ yearnum)
+
+norm_data %>% 
+  filter(Target == "inva") %>% 
+kruskal.test(viral_load ~ yearnum)
+```
+
+### post-hoc
+
+```{r}
+norm_data_nov <- norm_data %>% 
+  filter(Target == "nov")
+
+  pairwise.wilcox.test(norm_data_nov$copies_per_1Mpmmov, norm_data_nov$yearnum, 
+                       p.adjust.method = "bonferroni") #year 1 signif lower than 2 and 3
+  
+  pairwise.wilcox.test(norm_data_nov$viral_load, norm_data_nov$yearnum, 
+                       p.adjust.method = "bonferroni") #year 1 signif lower than
+  
+  
+norm_data_ev <- norm_data %>% 
+  filter(Target == "ev")
+
+  pairwise.wilcox.test(norm_data_ev$copies_per_1Mpmmov, norm_data_ev$yearnum, 
+                       p.adjust.method = "bonferroni") #year 1 signif lower than 2 and 3
+  
+  pairwise.wilcox.test(norm_data_ev$viral_load, norm_data_ev$yearnum, 
+                       p.adjust.method = "bonferroni") #year 1 signif lower than 2 and 3
+  
+
+norm_data_inva <- norm_data %>% 
+  filter(Target == "inva")
+
+  pairwise.wilcox.test(norm_data_inva$copies_per_1Mpmmov, norm_data_inva$yearnum, 
+                       p.adjust.method = "bonferroni") #year 1 signif lower than 2 and 3
+  
+  pairwise.wilcox.test(norm_data_inva$viral_load, norm_data_inva$yearnum, 
+                       p.adjust.method = "bonferroni") #no signif difference
+```
+
+```{r}
+wwtp_clean <- wwtp_data %>% 
+  mutate(influent_flow_L = influent_flow_mg*1000000*3.785,
+year = as.factor(year(collection_date)),
+         yearnum = if_else(collection_date <= "2022-01-31",1,NA),
+         yearnum = if_else(collection_date <= "2023-01-31" &
+                                     collection_date >= "2022-02-01", 2, yearnum),
+         yearnum = if_else(collection_date >= "2023-02-01", 3, yearnum),
+         yearnum = as.factor(yearnum))
+
+wwtp_clean %>% 
+  ggplot(aes(yearnum, log10(influent_flow_L), color = yearnum)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("WRF flow") +
+  ylab("Liters per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.x = .8, label.y = 7.3) 
+```
+
+## conc. boxplot by season
+
+```{r}
+season_labels <- c("Winter","Spring","Summer","Fall")
+
+season_compare <- list(c("4","1"),
+                       c("4","2"),
+                       c("4","3"),
+                       c("1","2"),
+                       c("1","3"),
+                       c("2","3"))
+
+nov_pmmov_season_boxplot <- norm_data %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(season, log10(copies_per_1Mpmmov), color = season)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Norovirus per season") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.y = 6.5, label.x = .9) +
+  stat_compare_means(comparisons = season_compare,
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(nov_data$season)),
+           y = 1.5,
+           label = table(nov_data$season))
+
+nov_flow_season_boxplot <- norm_data %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(season, log10(viral_load), color = season)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Norovirus per season") +
+  #ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.x = .9, label.y = 14.5) +
+  stat_compare_means(comparisons = season_compare,
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(nov_data$season)),
+           y = 10.3,
+           label = table(nov_data$season))
+
+ev_pmmov_season_boxplot <- norm_data %>% 
+  filter(Target == "ev") %>% 
+  ggplot(aes(season, log10(copies_per_1Mpmmov), color = season)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Enterovirus per season") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.y = 6.1, label.x = .85) +
+  annotate("text",
+           x = 1:length(table(ev_data$season)),
+           y = .5,
+           label = table(ev_data$season))
+
+ev_flow_season_boxplot <- norm_data %>% 
+  filter(Target == "ev") %>% 
+  ggplot(aes(season, log10(viral_load), color = season)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Enterovirus per season") +
+  #ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.x = .9, label.y = 11.1) +
+  stat_compare_means(comparisons = season_compare,
+                     label = "p.signif",
+                     label.y = c(10.3,10.4,10.5,10.6,10.7,10.8),
+                     tip.length = 0.01) +
+  annotate("text",
+           x = 1:length(table(nov_data$season)),
+           y = 9.9,
+           label = table(nov_data$season))
+
+inva_pmmov_season_boxplot <- norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(season, log10(copies_per_1Mpmmov), color = season)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Salmonella per season") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.y = 3, label.x = .9) +
+  annotate("text",
+           x = 1:length(table(inva_data$season)),
+           y = .7,
+           label = table(inva_data$season))
+
+inva_flow_season_boxplot <- norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(season, log10(viral_load), color = season)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Salmonella per season") +
+  #ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.x = .9, label.y = 11.8) +
+  stat_compare_means(comparisons = season_compare,
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(nov_data$season)),
+           y = 9.8,
+           label = table(nov_data$season))
+```
+
+### KW
+
+```{r}
+norm_data_nov %>% 
+kruskal.test(copies_per_1Mpmmov ~ season)
+
+norm_data_nov %>% 
+kruskal.test(viral_load ~ season)
+
+norm_data_ev %>% 
+kruskal.test(copies_per_1Mpmmov ~ season)
+
+norm_data_ev %>% 
+kruskal.test(viral_load ~ season)
+
+norm_data_inva %>% 
+kruskal.test(copies_per_1Mpmmov ~ season)
+
+norm_data_inva %>% 
+kruskal.test(viral_load ~ season)
+```
+
+### post-hoc
+
+```{r}
+#norovirus
+pairwise.wilcox.test(norm_data_nov$copies_per_1Mpmmov, norm_data_nov$season, 
+                     p.adjust.method = "bonferroni") #no signif difference
+  
+pairwise.wilcox.test(norm_data_nov$viral_load, norm_data_nov$season, 
+                     p.adjust.method = "bonferroni") #summer signif lower than spring and winter
+
+
+#enterovirus
+pairwise.wilcox.test(norm_data_ev$copies_per_1Mpmmov, norm_data_ev$season, 
+                     p.adjust.method = "bonferroni") #no signif difference
+  
+pairwise.wilcox.test(norm_data_ev$viral_load, norm_data_ev$season, 
+                     p.adjust.method = "bonferroni") #fall and summer signif lower than winter
+
+
+#salmonella
+pairwise.wilcox.test(norm_data_inva$copies_per_1Mpmmov, norm_data_inva$season, 
+                     p.adjust.method = "bonferroni") #no signif difference
+  
+pairwise.wilcox.test(norm_data_inva$viral_load, norm_data_inva$season, 
+                     p.adjust.method = "bonferroni") #summer signif lower than spring and winter
+                                                     #fall signif lower than winter
+```
+
+## conc. boxplot by month
+
+```{r}
+month_labels <- c("Feb","Mar","Apr","May",
+                 "Jun","Jul","Aug","Sep",
+                 "Oct","Nov","Dec","Jan")
+
+norm_data %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(month, log10(copies_per_1Mpmmov))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  ggtitle("PMMoV-norm Norovirus") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.y = 5, label.x = 1.2) 
+
+norm_data %>% 
+  filter(Target == "nov") %>% 
+  ggplot(aes(month, log10(viral_load))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none") +
+  ggtitle("Flow-norm Norovirus") +
+  ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.x = 1.2, label.y = 13.5) +
+  stat_compare_means(comparisons = list(c("9","3"),
+                                        c("9","4")))
+
+norm_data %>% 
+  filter(Target == "ev") %>% 
+  ggplot(aes(month, log10(copies_per_1Mpmmov))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank()) +
+  ggtitle("PMMoV-norm Enterovirus") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.x = 1.2, label.y = 6.1)
+
+norm_data %>% 
+  filter(Target == "ev") %>% 
+  ggplot(aes(month, log10(viral_load))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank()) +
+  ggtitle("Flow-norm Enterovirus") +
+  ylab("Log10 Copies per day") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.x = 1.2, label.y = 14.2)
+
+norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(month, log10(copies_per_1Mpmmov))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank()) +
+  ggtitle("PMMoV-norm Salmonella") +
+  ylab("Log10 Copies per million PMMoV") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.x = 1.2, label.y = 3)
+
+norm_data %>% 
+  filter(Target == "inva") %>% 
+  ggplot(aes(month, log10(viral_load))) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+   theme(axis.title.x = element_blank()) +
+  ggtitle("Flow-norm Salmonella") +
+  ylab("Log10 Copies per day") +
+  scale_x_discrete(labels = month_labels) +
+  stat_compare_means(label.x = 1.2, label.y = 11)
+```
+
+### KW
+
+```{r}
+norm_data_nov %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data_nov %>% 
+kruskal.test(viral_load ~ month)
+
+norm_data_ev %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data_ev %>% 
+kruskal.test(viral_load ~ month)
+
+norm_data_inva %>% 
+kruskal.test(copies_per_1Mpmmov ~ month)
+
+norm_data_inva %>% 
+kruskal.test(viral_load ~ month)
+```
+
+### post-hoc
+
+```{r}
+#norovirus
+pairwise.wilcox.test(norm_data_nov$copies_per_1Mpmmov, norm_data_nov$month, 
+                     p.adjust.method = "holm") #no signif difference
+  
+pairwise.wilcox.test(norm_data_nov$viral_load, norm_data_nov$month, 
+                     p.adjust.method = "holm") #sept lower than march and april
+
+
+#enterovirus
+pairwise.wilcox.test(norm_data_ev$copies_per_1Mpmmov, norm_data_ev$month, 
+                     p.adjust.method = "bonferroni") #no signif difference
+  
+pairwise.wilcox.test(norm_data_ev$viral_load, norm_data_ev$month, 
+                     p.adjust.method = "bonferroni") #diff between sept and feb
+
+
+#salmonella
+pairwise.wilcox.test(norm_data_inva$copies_per_1Mpmmov, norm_data_inva$month, 
+                     p.adjust.method = "bonferroni") #no signif difference
+  
+pairwise.wilcox.test(norm_data_inva$viral_load, norm_data_inva$month, 
+                     p.adjust.method = "bonferroni") #no signif difference
+                                                     
+```
+
+## conc. boxplot by yearseason
+
+```{r}
+norm_data_nov %>% 
+  mutate(yearseason = paste(year, season, sep = "_")) %>% 
+  ggplot(aes(yearseason, copies_per_1Mpmmov)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.text.x = element_text(angle = 90)) +
+  ggtitle("PMMoV-norm Norovirus")
+```
+
+## conc. by session
+
+```{r}
+nov_students <- left_join(norm_data_nov,students)
+
+nov_pmmov_session_boxplot <- nov_students %>% 
+  ggplot(aes(in_session, log10(copies_per_1Mpmmov), color = in_session)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Norovirus in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  stat_compare_means(label.x = .6, label.y = 4.6) +
+  annotate("text",
+           x = 1:length(table(nov_students$in_session)),
+           y = 1.5,
+           label = table(nov_students$in_session))
+
+nov_flow_session_boxplot <- nov_students %>% 
+  ggplot(aes(in_session, log10(viral_load), color = in_session)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Norovirus in/out of session") +
+  #ylab("Log10 Copies per day") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .6) +
+  annotate("text",
+           x = 1:length(table(nov_students$in_session)),
+           y = 10.4,
+           label = table(nov_students$in_session))
+
+ev_students <- left_join(norm_data_ev,students)
+
+ev_pmmov_session_boxplot <- ev_students %>% 
+  ggplot(aes(in_session, log10(copies_per_1Mpmmov), color = in_session)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Enterovirus in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .6, label.y = 6) +
+  annotate("text",
+           x = 1:length(table(ev_students$in_session)),
+           y = .8,
+           label = table(ev_students$in_session))
+
+ev_flow_session_boxplot <- ev_students %>% 
+  ggplot(aes(in_session, log10(viral_load), color = in_session)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Enterovirus in/out of session") +
+  #ylab("Log10 Copies per day") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .6, label.y = 10.3) +
+  annotate("text",
+           x = 1:length(table(ev_students$in_session)),
+           y = 9.9,
+           label = table(ev_students$in_session))
+
+inva_students <- left_join(norm_data_inva,students) 
+
+inva_pmmov_session_boxplot <- inva_students %>% 
+  ggplot(aes(in_session, log10(copies_per_1Mpmmov), color = in_session)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Salmonella in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .6, label.y = 3) +
+  annotate("text",
+           x = 1:length(table(inva_students$in_session)),
+           y = .7,
+           label = table(inva_students$in_session))
+
+inva_flow_session_boxplot <- inva_students %>% 
+  ggplot(aes(in_session, log10(viral_load), color = in_session)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Salmonella in/out of session") +
+  #ylab("Log10 Copies per day") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .65, label.y = 11) +
+  annotate("text",
+           x = 1:length(table(nov_students$in_session)),
+           y = 9.85,
+           label = table(nov_students$in_session))
+```
+
+```{r}
+session_year_labels <- c("In session Yr 1",
+                         "Out of session Yr 1",
+                         "In session Yr 2",
+                         "Out of session Yr 2",
+                         "In session Yr 3",
+                         "Out of session Yr 3")
+
+nov_pmmov_session_boxplot <- nov_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(copies_per_1Mpmmov), color = session_year)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Norovirus in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  scale_color_discrete(palette = "Dark2") +
+  #scale_x_discrete(labels = session_year_labels) +
+  stat_compare_means(label.x = 1, label.y = 4.6) 
+
+nov_flow_session_boxplot <- nov_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(viral_load), color = session_year)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Norovirus in/out of session") +
+  #ylab("Log10 Copies per day") +
+  #scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = 1) 
+
+ev_students <- left_join(norm_data_ev,students)
+
+ev_pmmov_session_boxplot <- ev_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(copies_per_1Mpmmov), color = session_year)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Enterovirus in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  #scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = 1, label.y = 6) 
+
+ev_flow_session_boxplot <- ev_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(viral_load), color = session_year)) +
+  geom_boxplot(outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Enterovirus in/out of session") +
+  #ylab("Log10 Copies per day") +
+  #scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = 1, label.y = 11.1) 
+
+inva_students <- left_join(norm_data_inva,students) 
+
+inva_pmmov_session_boxplot <- inva_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(copies_per_1Mpmmov), color = session_year)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("PMMoV-norm Salmonella in/out of session") +
+  #ylab("Log10 Copies per million PMMoV") +
+  #scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = 1, label.y = 3) 
+
+inva_flow_session_boxplot <- inva_students %>% 
+  mutate(session_year = paste(yearnum, in_session, sep = "_")) %>% 
+  ggplot(aes(session_year, log10(viral_load), color = session_year)) +
+  geom_boxplot(outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Flow-norm Salmonella in/out of session") +
+  #ylab("Log10 Copies per day") +
+  #scale_x_discrete(labels = c("Out of session","In session")) +
+  scale_color_discrete(palette = "Dark2") +
+  stat_compare_means(label.x = .65, label.y = 11) 
+```
+
+## PMMoV!
+
+```{r}
+pmmov_data <- left_join(clean_data,wwtp_data) %>% 
+  #convert millions of gallons to liters
+  mutate(influent_flow_L = influent_flow_mg*1000000*3.785,
+         pmmov_load = pmmov_copy_num_L_avg*influent_flow_L) %>% 
+  group_by(collection_date) %>% 
+  summarize(pmmov_load = mean(pmmov_load),
+            pmmov_copy_num_L_avg = mean(pmmov_copy_num_L_avg)) %>% 
+  mutate(#season = as.factor(season),
+         month = as.factor(month(collection_date)),
+         year = as.factor(year(collection_date)),
+         yearnum = if_else(collection_date <= "2022-01-31",1,NA),
+         yearnum = if_else(collection_date <= "2023-01-31" &
+                                     collection_date >= "2022-02-01", 2, yearnum),
+         yearnum = if_else(collection_date >= "2023-02-01", 3, yearnum),
+         yearnum = as.factor(yearnum))
+```
+
+```{r}
+#timeseries
+pmmov_timeseries <- pmmov_data %>% 
+ggplot(aes(collection_date,log10(pmmov_load))) +
+  geom_line(size = .7,alpha = .4, color = "#199e76") +
+  geom_point(color = "#199e76") +
+  ggthemes::theme_clean() +
+  scale_color_brewer(palette = "Dark2") +
+  ggtitle("Flow-norm PMMoV") +
+  theme(legend.position = "none",
+        axis.title.x = element_blank(),
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ylab("Log10 copies per day")
+
+ggsave(here("figures/exploratory/wastewater/timeseries/pmmov_load.tiff"),
+       width = 8, height = 2.5)
+```
+
+```{r}
+#by session
+pmmov_students <- left_join(pmmov_data,students) 
+
+pmmov_session_boxplot <- pmmov_students %>% 
+  ggplot(aes(in_session, log10(pmmov_load), color = in_session)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  #ggtitle("Flow-norm PMMoV") +
+  ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  stat_compare_means(label.x = .7, label.y = 15) +
+    annotate("text",
+           x = 1:length(table(pmmov_students$in_session)),
+           y = 13.4,
+           label = table(pmmov_students$in_session))
+
+ggsave(here("figures/exploratory/wastewater/boxplots/pmmov_session.tiff"))
+
+pmmov_students %>% 
+  ggplot(aes(yearnum, log10(pmmov_copy_num_L_avg), color = yearnum)) +
+  geom_boxplot() +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  #ggtitle("Flow-norm PMMoV") +
+  ylab("Log10 Copies per day") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.x = .7, label.y = 8) +
+    annotate("text",
+           x = 1:length(table(pmmov_students$yearnum)),
+           y = 13.4,
+           label = table(pmmov_students$yearnum))
+```
+
+```{r}
+ggarrange(pmmov_timeseries,
+          pmmov_session_boxplot,
+          ncol = 2,
+          widths = c(2,1),
+          labels = "auto")
+
+ggsave(here("figures/exploratory/wastewater/pmmov_timeseries_boxplot.tiff"),
+       width = 11,
+       height = 3.5)
+```
+
+## Clinical
+
+### boxplot by year
+
+```{r}
+#norovirus
+noro_cases <- norm_data %>% 
+  mutate(year_month = yearmonth(collection_date)) %>% 
+  left_join(noro) %>% 
+  mutate(cases = if_else(is.na(noro_cases), 0, noro_cases)) %>% 
+  group_by(year_month,yearnum) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ungroup() %>% 
+  group_by(yearnum) %>% 
+  mutate(total_cases = sum(cases)) 
+
+noro_total <- noro_cases %>% 
+  group_by(yearnum) %>% 
+  summarize(total_cases = mean(total_cases))
+
+nov_cases_year_boxplot <- noro_cases %>% 
+  ggplot(aes(yearnum, cases)) +
+  geom_bar(stat = "identity", aes(fill = yearnum)) +
+  #geom_boxplot(aes(color = yearnum), outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("Norovirus cases per year") +
+  ylab("Cases reported") +
+  scale_fill_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 60, label.x = .8) +
+  annotate("text",
+           x = 1:length(table(noro_cases$yearnum)),
+           y = -2,
+           label = noro_total$total_cases)
+
+nov_cases_year_boxplot
+
+#salmonella
+salmonella_cases <- norm_data %>% 
+  mutate(year_month = yearmonth(collection_date)) %>% 
+  left_join(salmonella) %>% 
+  mutate(cases = if_else(is.na(cases), 0, cases)) %>% 
+  group_by(year_month,yearnum) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ungroup() %>% 
+  group_by(yearnum) %>% 
+  mutate(total_cases = sum(cases)) 
+
+salmonella_total <- salmonella_cases %>% 
+  group_by(yearnum) %>% 
+  summarize(total_cases = mean(total_cases))
+
+inva_cases_year_boxplot <- salmonella_cases %>% 
+  ggplot(aes(yearnum, cases)) +
+  #geom_bar(stat = "identity", aes(fill = yearnum,
+                                  #color = yearnum)) +
+  geom_boxplot(aes(color = yearnum)) +
+  ggthemes::theme_clean() +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5)) +
+  ggtitle("Salmonella cases per year") +
+  ylab("Cases reported") +
+  #scale_fill_discrete(palette = "Dark2") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = year_labels) +
+  stat_compare_means(label.y = 400, label.x = .8) +
+  annotate("text",
+           x = 1:length(table(salmonella_cases$yearnum)),
+           y = -2,
+           label = salmonella_total$total_cases)
+
+inva_cases_year_boxplot
+```
+
+### boxplot by season
+
+```{r}
+#norovirus
+noro_cases <- norm_data %>% 
+  mutate(year_month = yearmonth(collection_date)) %>% 
+  left_join(noro) %>% 
+  mutate(cases = if_else(is.na(noro_cases), 0, noro_cases)) %>% 
+  group_by(year_month,season) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ungroup() %>% 
+  group_by(season) %>% 
+  mutate(total_cases = sum(cases)) 
+
+noro_total <- noro_cases %>% 
+  summarize(total_cases = mean(total_cases))
+
+nov_cases_season_boxplot <- noro_cases %>% 
+  ggplot(aes(season, cases)) +
+  geom_bar(stat = "identity", aes(fill = season, color = season)) +
+  #geom_boxplot(aes(color = season)) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Norovirus cases per season") +
+  #ylab("Cases reported") +
+  scale_fill_discrete(palette = "Dark2") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.y = 100, label.x = .9) +
+  annotate("text",
+           x = 1:length(table(noro_cases$season)),
+           y = -5,
+           label = noro_total$total_cases)
+
+#salmonella
+salmonella_cases <- norm_data %>% 
+  mutate(year_month = yearmonth(collection_date)) %>% 
+  left_join(salmonella) %>% 
+  mutate(cases = if_else(is.na(salmonella_cases), 0, salmonella_cases)) %>% 
+  group_by(year_month,season) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ungroup() %>% 
+  group_by(season) %>% 
+  mutate(total_cases = sum(cases)) 
+
+salmonella_total <- salmonella_cases %>% 
+  summarize(total_cases = mean(total_cases))
+
+inva_cases_season_boxplot <- salmonella_cases %>% 
+  ggplot(aes(season, cases)) +
+  #geom_bar(stat = "identity", aes(fill = season,color = season)) +
+  geom_boxplot(aes(color=season)) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Salmonella cases per season") +
+  #ylab("Cases reported") +
+  scale_fill_discrete(palette = "Dark2") +
+    scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = season_labels) +
+  stat_compare_means(label.y = 560, label.x = .9) +
+  stat_compare_means(comparisons = season_compare,
+                     label = "p.signif") +
+  annotate("text",
+           x = 1:length(table(salmonella_cases$season)),
+           y = -2,
+           label = salmonella_total$total_cases)
+```
+
+### boxplot by session
+
+```{r}
+#norovirus
+noro_cases <- noro %>% 
+  mutate(year_month = yearmonth(date)) %>% 
+  right_join(students_month) %>% 
+  mutate(cases = if_else(is.na(noro_cases), 0, noro_cases)) %>% 
+  group_by(year_month,in_session) %>% 
+  summarize(cases = mean(cases)) %>% 
+  ungroup() %>% 
+  group_by(in_session) %>% 
+  mutate(total_cases = sum(cases)) 
+
+noro_total <- noro_cases %>% 
+  summarize(total_cases = mean(total_cases))
+
+nov_cases_session_boxplot <- noro_cases %>% 
+  ggplot(aes(in_session, cases)) +
+  geom_bar(stat = "identity", aes(fill = in_session, color = in_session)) +
+  #geom_boxplot(aes(color = in_session), outliers = F) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Norovirus cases in/out of session") +
+  #ylab("Cases reported") +
+  scale_fill_discrete(palette = "Dark2") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  stat_compare_means(label.y = 110, label.x = .6) +
+  annotate("text",
+           x = 1:length(table(noro_cases$in_session)),
+           y = -5,
+           label = noro_total$total_cases)
+
+#salmonella
+salmonella_cases <- salmonella %>% 
+  right_join(students_month) 
+
+salmonella_total <- salmonella_cases %>% 
+  group_by(in_session) %>% 
+  summarize(total_cases = sum(cases))
+
+salmonella_cases_session_boxplot <- salmonella_cases %>% 
+  ggplot(aes(in_session, cases)) +
+  #geom_bar(stat = "identity", aes(fill = season, color = season)) +
+  geom_boxplot(aes(color = in_session), outliers = T) +
+  ggthemes::theme_clean() +
+  theme(axis.title = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11)) +
+  ggtitle("Salmonella cases in/out of session") +
+  #ylab("Cases reported") +
+  #scale_fill_discrete(palette = "Dark2") +
+  scale_color_discrete(palette = "Dark2") +
+  scale_x_discrete(labels = c("Out of session","In session")) +
+  stat_compare_means(label.y = 350, label.x = .6) +
+  annotate("text",
+           x = 1:length(table(salmonella_cases$in_session)),
+           y = -2,
+           label = salmonella_total$total_cases)
+```
+
+### timeseries
+
+```{r}
+case_labels <- c("inva" = "Salmonella",
+                 "nov" = "Norovirus")
+
+salmonella <- salmonella %>% rename(salmonella_cases = cases)
+noro <- noro %>% rename(noro_cases = cases)
+clinical_data <- full_join(salmonella, noro)
+
+all_cases <- norm_data %>% 
+  mutate(year_month = yearmonth(collection_date)) %>% 
+  left_join(clinical_data) %>% 
+  mutate(noro_cases = if_else(is.na(noro_cases), 0, noro_cases),
+         salmonella_cases = if_else(is.na(salmonella_cases), 0, salmonella_cases)) %>% 
+  group_by(year_month) %>% 
+  summarize(nov = mean(noro_cases),
+            inva = mean(salmonella_cases)) %>% 
+  pivot_longer(cols = c(nov,inva),
+               names_to = "case_type",
+               values_to = "case_count") %>% 
+  mutate(month = as.Date(year_month))
+
+all_cases_fig <- all_cases %>% 
+ ggplot(aes(month,log10(case_count), color = case_type)) +
+  geom_line(size = .7, alpha = .5) +
+  geom_point(size = 1) +
+  ggthemes::theme_clean() +
+  facet_wrap(~case_type, ncol = 2, labeller = labeller(case_type= case_labels)) +
+  theme(axis.title.x = element_blank(),
+        legend.position = "none",
+        axis.text = element_text(size = 11),
+        axis.title.y = element_text(size = 11.5),
+        strip.text = element_text(size = 12)) +
+  ylab("Log10 cases reported") +
+  ggtitle("") +
+  scale_color_manual(values = c("#D96000", "#756FB3"))
+
+blank_fig <- all_cases %>% 
+  ggplot() +
+  theme_minimal() +
+  ggtitle("Clinically reported cases") +
+  ylab("") +
+  annotate("text",
+           x = .5,
+           y = .5,
+           label = "No data",
+           size = 8) +
+  theme(axis.text = element_blank(),
+        axis.ticks = element_blank(),
+        panel.grid = element_blank(),
+        title = element_text(face = "bold",size = 12))
+```
+
+```{r}
+all_cases_fig <- ggarrange(blank_fig,
+                           all_cases_fig,
+                           ncol = 2,
+                           widths = c(1,2.2))
+
+ggarrange(flow_norm_fig,
+          pmmov_norm_fig,
+          all_cases_fig,
+          labels = "auto",
+          nrow = 3)
+
+ggsave(here("figures/exploratory/wastewater/timeseries/norm_all_pathogens_cases.tiff"),
+       width = 12,
+       height = 8)
+```
+
+## Combine figures
+
+```{r}
+#norovirus
+ggarrange(nov_flow_year_boxplot,
+          nov_flow_season_boxplot,
+          nov_flow_session_boxplot,
+          nov_pmmov_year_boxplot,
+          nov_pmmov_season_boxplot,
+          nov_pmmov_session_boxplot,
+          nov_cases_year_boxplot,
+          nov_cases_season_boxplot,
+          nov_cases_session_boxplot,
+          nrow = 3,
+          ncol = 3)
+
+ggsave(here(
+  "figures/exploratory/wastewater/boxplots/noro_boxplots_combined.tiff"),
+       width = 13, height = 10)
+
+#salmonella
+ggarrange(inva_flow_year_boxplot,
+          inva_flow_season_boxplot,
+          inva_flow_session_boxplot,
+          inva_pmmov_year_boxplot,
+          inva_pmmov_season_boxplot,
+          inva_pmmov_session_boxplot,
+          inva_cases_year_boxplot,
+          inva_cases_season_boxplot,
+          salmonella_cases_session_boxplot,
+          nrow = 3,
+          ncol = 3)
+
+ggsave(here(
+  "figures/exploratory/wastewater/boxplots/salmonella_boxplots_combined.tiff"),
+       width = 13, height = 10)
+
+#enterovirus
+ggarrange(ev_flow_year_boxplot,
+          ev_flow_season_boxplot,
+          ev_flow_session_boxplot,
+          ev_pmmov_year_boxplot,
+          ev_pmmov_season_boxplot,
+          ev_pmmov_session_boxplot,
+          nrow = 2,
+          ncol = 3)
+
+ggsave(here(
+  "figures/exploratory/wastewater/boxplots/ev_boxplots_combined.tiff"),
+       width = 13, height = 7)
+```
